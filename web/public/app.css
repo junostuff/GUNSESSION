@@ -1,0 +1,37 @@
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;background:#f3f5f2;color:#1d2a20}
+a{color:#1f6b3a}
+header.top{background:#1f6b3a;color:#fff;display:flex;flex-wrap:wrap;align-items:center;gap:1rem;padding:.6rem 1rem}
+header.top h1{font-size:1.15rem;margin:0;flex:1}
+header.top .who{font-size:.9rem;opacity:.9}
+nav.main{background:#e4ebe5;display:flex;flex-wrap:wrap;gap:.25rem;padding:.4rem 1rem}
+nav.main a{padding:.35rem .8rem;border-radius:6px;text-decoration:none;color:#1d2a20}
+nav.main a.active{background:#1f6b3a;color:#fff}
+main{max-width:980px;margin:1.5rem auto;padding:0 1rem}
+.card{background:#fff;border-radius:10px;padding:1.2rem;margin-bottom:1rem;box-shadow:0 1px 3px rgba(0,0,0,.1)}
+.card h2{margin-top:0;font-size:1.1rem}
+.grid{display:grid;gap:1rem;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
+.auth{max-width:420px;margin:3rem auto;padding:0 1rem}
+.auth h1{text-align:center;color:#1f6b3a}
+.tabs{display:flex;gap:.5rem;margin-bottom:1rem}
+.tabs button{flex:1}
+label{display:block;margin:.7rem 0 .2rem;font-weight:600;font-size:.9rem}
+input,select{width:100%;padding:.5rem .6rem;border:1px solid #b9c4bb;border-radius:6px;font:inherit;background:#fff}
+button{padding:.5rem 1rem;border:0;border-radius:6px;background:#1f6b3a;color:#fff;font:inherit;cursor:pointer}
+button.secondary{background:#e4ebe5;color:#1d2a20}
+button.danger{background:#a32d2d}
+button.small{padding:.2rem .6rem;font-size:.85rem}
+button:disabled{opacity:.6;cursor:wait}
+form button[type=submit]{margin-top:1rem;width:100%}
+.msg{padding:.6rem .8rem;border-radius:6px;margin:.8rem 0}
+.msg.err{background:#fbe4e4;color:#7a1f1f}
+.msg.ok{background:#e1f3e6;color:#175a2e}
+.toolbar{display:flex;flex-wrap:wrap;gap:.5rem;margin-bottom:1rem}
+.toolbar input{flex:2;min-width:160px}.toolbar select{flex:1;min-width:130px}
+table{width:100%;border-collapse:collapse;font-size:.92rem}
+th,td{text-align:left;padding:.45rem .4rem;border-bottom:1px solid #e1e6e2;vertical-align:middle}
+td.actions{display:flex;gap:.3rem;flex-wrap:wrap}
+.badge{display:inline-block;padding:.05rem .5rem;border-radius:99px;font-size:.78rem;background:#e4ebe5}
+.badge.pending{background:#fff0c9}.badge.disabled{background:#fbe4e4}.badge.active{background:#e1f3e6}
+.muted{color:#5d6b60}
+.scroll{overflow-x:auto}

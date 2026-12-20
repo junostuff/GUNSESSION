@@ -12,7 +12,8 @@ class Settings(BaseSettings):
     upload_signing_secret: str
     uploads_dir: str = "/var/www/schiessbuch/shared/uploads"
     enabled_modules: str = ""  # leer = alle Module
-    app_version: str = "0.1.0"
+    app_version: str = "0.2.0"
+    cookie_secure: bool = False  # true erzwingt das Secure-Flag am Session-Cookie
 
 
 settings = Settings()
