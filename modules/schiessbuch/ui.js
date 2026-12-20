@@ -71,7 +71,9 @@
       h("p", {}, sum.months.map((m) => [h("span", { class: "badge " + (m.count > 0 ? "active" : "disabled"), title: m.month },
         m.month.slice(5) + "/" + m.month.slice(2, 4) + ": " + m.count), " "])),
       h("p", { class: "muted" }, sum.note),
-      h("a", { href: "/api/v1/" + BASE + "export", download: "" }, "Bestätigte Einträge als CSV exportieren"));
+      h("a", { href: "/api/v1/" + BASE + "export", download: "" }, "Bestätigte Einträge als CSV exportieren"),
+      " · ",
+      h("a", { href: "/api/v1/" + BASE + "export.pdf", target: "_blank", rel: "noopener" }, "Auszug als PDF"));
 
     const rows = entries.map((en) => h("tr", {},
       h("td", {}, fmtDate(en.shot_date)), h("td", {}, en.discipline),
