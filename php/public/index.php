@@ -8,11 +8,12 @@ use Schiessbuch\Modules;
 use Schiessbuch\Request;
 use Schiessbuch\Router;
 use Schiessbuch\ScopedRouter;
+use Schiessbuch\Setup;
 use Schiessbuch\SystemRoutes;
 use Schiessbuch\Updater;
 
 $src = __DIR__ . '/../src/';
-foreach (['Support', 'Router', 'Auth', 'Packages', 'Updater', 'Modules', 'Routes'] as $f) {
+foreach (['Support', 'Router', 'Auth', 'Packages', 'Updater', 'Modules', 'Routes', 'Setup'] as $f) {
     require_once $src . $f . '.php';
 }
 
@@ -23,8 +24,13 @@ set_exception_handler(static function (Throwable $e): void {
 
 Env::load();
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
-$path = (string)parse_url((string)($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH);
-$path = rtrim((string)preg_replace('#^/api/v1#', '', $path), '/');
+$rawPath = rtrim((string)parse_url((string)($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH), '/');
+
+if ($method === 'GET' && $rawPath === '/setup') {
+    Setup::page();
+}
+
+$path = rtrim((string)preg_replace('#^/api/v1#', '', $rawPath), '/');
 if ($path === '') {
     $path = '/';
 }
@@ -44,6 +50,7 @@ if (Updater::inMaintenance() && !($method === 'GET' && str_starts_with($path, '/
 $router = new Router();
 CoreRoutes::register($router);
 SystemRoutes::register($router);
+Setup::register($router);
 
 // Module: shared/modules/<key>/current/module.php liefert eine Funktion function (ScopedRouter $r): void.
 // Ein defektes Modul wird protokolliert und übersprungen, der Kern bleibt erreichbar.
