@@ -75,7 +75,9 @@
       h("p", { class: "muted" }, sum.note),
       h("a", { href: "/api/v1/" + BASE + "export", download: "" }, "Bestätigte Einträge als CSV exportieren"),
       " · ",
-      h("a", { href: "/api/v1/" + BASE + "export.pdf", target: "_blank", rel: "noopener" }, "Auszug als PDF"));
+      h("a", { href: "/api/v1/" + BASE + "export.pdf", target: "_blank", rel: "noopener" }, "Auszug als PDF"),
+      " · ",
+      h("a", { href: "/api/v1/" + BASE + "export.pdf?type=besitz", target: "_blank", rel: "noopener" }, "Besitznachweis (24 Monate) als PDF"));
 
     const rows = entries.map((en) => h("tr", {},
       h("td", {}, fmtDate(en.shot_date)), h("td", {}, en.discipline),

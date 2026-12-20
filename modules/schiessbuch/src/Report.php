@@ -106,6 +106,16 @@ final class Report
         'Maßgeblich sind Gesetz sowie die Vorgaben von Verband und Waffenbehörde. Dieser Hinweis ist keine Rechtsberatung.',
     ];
 
+    /** Hinweise zum Fortbestehen des Bedürfnisses (§ 14 Abs. 4 WaffG). */
+    private const NOTES_BESITZ = [
+        'Hinweise zum Fortbestehen des Bedürfnisses (§ 14 Abs. 4 WaffG)',
+        '- Anforderungen nach 5 Jahren und bis 10 Jahre Waffenbesitz: Sind seit der ersten Eintragung einer erlaubnispflichtigen Waffe in die WBK (oder der ersten Munitionserwerbserlaubnis) weniger als zehn Jahre vergangen, muss für den weiteren Besitz aktives Training nachgewiesen werden. Geprüft wird in der Regel nach fünf und nach zehn Jahren.',
+        '- Betrachtungszeitraum sind die letzten 24 Monate vor der Prüfung. Mit einer eigenen erlaubnispflichtigen Waffe muss der Schießsport im Verein mindestens einmal alle drei Monate oder mindestens sechsmal innerhalb von jeweils zwölf Monaten betrieben worden sein.',
+        '- Der Nachweis gilt je Waffengattung. Wer Lang- und Kurzwaffen besitzt, muss ihn für beide Kategorien erbringen. Pro Trainingstag und Waffengattung zählt ein Nachweis.',
+        '- Nach zehn Jahren genügt für das Fortbestehen des Bedürfnisses die Mitgliedschaft im Schießsportverein, die der Verein bescheinigt. Für Waffen über dem Grundkontingent (Abs. 5) bleibt die Prüfung mit Wettkampfnachweisen bestehen.',
+        '- Wer den Nachweis ausstellt und in welcher Form, legen Behörde und Verband fest. Maßgeblich sind Gesetz sowie deren Vorgaben. Dieser Hinweis ist keine Rechtsberatung.',
+    ];
+
     private static function dateParam(Request $req, string $key): ?string
     {
         $v = (string)($req->query[$key] ?? '');
@@ -124,6 +134,60 @@ final class Report
         return implode('.', array_reverse(explode('-', substr($iso, 0, 10))));
     }
 
+    /** Verschiebt ein Datum um ganze Monate und hält dabei den Tag möglichst bei (am Monatsende gekürzt). */
+    private static function shift(\DateTimeImmutable $d, int $months): \DateTimeImmutable
+    {
+        $day = (int)$d->format('j');
+        $first = $d->modify('first day of this month')->modify(($months >= 0 ? '+' : '') . $months . ' months');
+        return $first->setDate((int)$first->format('Y'), (int)$first->format('n'), min($day, (int)$first->format('t')));
+    }
+
+    /** Orientierungsauswertung nach § 14 Abs. 4 je Waffengattung (Trainingstage, nicht Einträge). */
+    private static function possession(array $rows, \DateTimeImmutable $end): array
+    {
+        $res = [];
+        $today = $end->format('Y-m-d');
+        $mid = self::shift($end, -12);
+        $start = self::shift($end, -24)->modify('+1 day')->format('Y-m-d');
+        $midStr = $mid->format('Y-m-d');
+        $midNext = $mid->modify('+1 day')->format('Y-m-d');
+        foreach (['kurz', 'lang'] as $kind) {
+            $days = [];
+            foreach ($rows as $e) {
+                if ($e['weapon_kind'] === $kind) {
+                    $days[$e['shot_date']] = true;
+                }
+            }
+            $d = array_keys($days);
+            $quarters = 0;
+            for ($i = 0; $i < 8; $i++) {
+                $to = self::shift($end, -3 * $i)->format('Y-m-d');
+                $from = self::shift($end, -3 * ($i + 1))->modify('+1 day')->format('Y-m-d');
+                foreach ($d as $x) {
+                    if ($x >= $from && $x <= $to) {
+                        $quarters++;
+                        break;
+                    }
+                }
+            }
+            $older = count(array_filter($d, static fn(string $x): bool => $x >= $start && $x <= $midStr));
+            $recent = count(array_filter($d, static fn(string $x): bool => $x >= $midNext && $x <= $today));
+            $okQuarter = $quarters === 8;
+            $okSix = $recent >= 6 && $older >= 6;
+            if ($d === []) {
+                $result = 'Keine Einträge';
+            } elseif ($okQuarter) {
+                $result = 'Erfüllt (Quartalsregel)';
+            } elseif ($okSix) {
+                $result = 'Erfüllt (6-mal-Regel)';
+            } else {
+                $result = 'Nicht erfüllt';
+            }
+            $res[$kind] = ['days' => count($d), 'quarters' => $quarters, 'recent' => $recent, 'older' => $older, 'result' => $result];
+        }
+        return $res;
+    }
+
     public static function register(ScopedRouter $r): void
     {
         $r->add('GET', '/export.pdf', static function (Request $req): never {
@@ -138,8 +202,15 @@ final class Report
                 }
                 $uid = $q;
             }
-            $from = self::dateParam($req, 'from') ?? (new \DateTime('today'))->modify('-12 months +1 day')->format('Y-m-d');
-            $to = self::dateParam($req, 'to') ?? date('Y-m-d');
+            $besitz = ($req->query['type'] ?? '') === 'besitz';
+            $today = new \DateTimeImmutable('today');
+            if ($besitz) {
+                $from = self::shift($today, -24)->modify('+1 day')->format('Y-m-d');
+                $to = $today->format('Y-m-d');
+            } else {
+                $from = self::dateParam($req, 'from') ?? $today->modify('-12 months +1 day')->format('Y-m-d');
+                $to = self::dateParam($req, 'to') ?? $today->format('Y-m-d');
+            }
 
             $pdo = Db::pdo();
             $st = $pdo->prepare('SELECT first_name, last_name, member_no FROM users WHERE id = CAST(:u AS uuid)');
@@ -151,7 +222,7 @@ final class Report
             $club = $pdo->query('SELECT club_name, address FROM club_settings WHERE id = 1')->fetch();
 
             $st = $pdo->prepare("SELECT to_char(e.shot_date, 'YYYY-MM-DD') AS shot_date, to_char(e.time_from, 'HH24:MI') AS time_from, "
-                . "to_char(e.time_to, 'HH24:MI') AS time_to, e.activity, e.discipline, e.weapon_label, e.caliber, e.shots, e.range_name, "
+                . "to_char(e.time_to, 'HH24:MI') AS time_to, e.activity, e.discipline, e.weapon_label, e.weapon_kind, e.caliber, e.shots, e.range_name, "
                 . "c.first_name || ' ' || c.last_name AS confirmer, to_char(e.confirmed_at, 'DD.MM.YY') AS confirmed_on "
                 . 'FROM sb_entries e LEFT JOIN users c ON c.id = e.confirmed_by '
                 . "WHERE e.user_id = CAST(:u AS uuid) AND e.status = 'confirmed' "
@@ -170,14 +241,6 @@ final class Report
                 ['Kaliber', 50], ['Schüsse', 40], ['Schießstand', 110], ['Bestätigt durch', 90]];
             $tableW = 762.0;
 
-            $pdf->text($x0, 55, 'Schießbuchauszug - Nachweis der schießsportlichen Aktivität', 16, true);
-            $pdf->text($x0, 80, 'Verein: ' . $club['club_name'] . ($club['address'] ? ', ' . $club['address'] : ''), 10);
-            $pdf->text($x0, 96, 'Mitglied: ' . $member['first_name'] . ' ' . $member['last_name']
-                . ($member['member_no'] ? ' (Mitgl.-Nr. ' . $member['member_no'] . ')' : ''), 10);
-            $pdf->text($x0, 112, 'Zeitraum: ' . self::de($from) . ' bis ' . self::de($to), 10);
-            $pdf->text($x0, 128, 'Bestätigte Einträge: ' . count($rows) . '   Monate mit mindestens einem Eintrag: ' . count($months), 10, true);
-            $pdf->text($x0, 144, 'Orientierung § 14 Abs. 3 WaffG: in 12 Monaten jeden Monat mindestens einmal oder insgesamt 18 Mal.', 8);
-
             $head = static function (Pdf $pdf, array $cols, float $x0, float $tableW, float $y): float {
                 $x = $x0;
                 foreach ($cols as [$name, $w]) {
@@ -187,29 +250,81 @@ final class Report
                 $pdf->line($x0, $y + 4, $x0 + $tableW, $y + 4, 0.8);
                 return $y + 17;
             };
-            $y = $head($pdf, $cols, $x0, $tableW, 172);
+            $render = static function (Pdf $pdf, callable $head, array $cols, float $x0, float $tableW, array $list, float $y): float {
+                $y = $head($pdf, $cols, $x0, $tableW, $y);
+                if ($list === []) {
+                    $pdf->text($x0, $y, 'Keine bestätigten Einträge im Zeitraum.', 10);
+                    return $y + 20;
+                }
+                foreach ($list as $i => $e) {
+                    if ($y > 505) {
+                        $pdf->newPage();
+                        $y = $head($pdf, $cols, $x0, $tableW, 60);
+                    }
+                    $time = $e['time_from'] ? $e['time_from'] . ($e['time_to'] ? '-' . $e['time_to'] : '') : '';
+                    $cells = [
+                        (string)($i + 1), self::de($e['shot_date']), $time, $e['activity'] === 'competition' ? 'Wettkampf' : 'Training',
+                        $e['discipline'], $e['weapon_label'], $e['caliber'], (string)$e['shots'], $e['range_name'],
+                        trim((string)$e['confirmer'] . ' ' . (string)$e['confirmed_on']),
+                    ];
+                    $x = $x0;
+                    foreach ($cols as $k => [, $w]) {
+                        $pdf->text($x, $y, Pdf::fit($cells[$k], $w - 4, 8), 8);
+                        $x += $w;
+                    }
+                    $y += 16;
+                }
+                return $y;
+            };
 
-            if ($rows === []) {
-                $pdf->text($x0, $y, 'Keine bestätigten Einträge im Zeitraum.', 10);
-                $y += 20;
-            }
-            foreach ($rows as $i => $e) {
-                if ($y > 505) {
-                    $pdf->newPage();
-                    $y = $head($pdf, $cols, $x0, $tableW, 60);
+            $memberLine = 'Mitglied: ' . $member['first_name'] . ' ' . $member['last_name']
+                . ($member['member_no'] ? ' (Mitgl.-Nr. ' . $member['member_no'] . ')' : '');
+            $clubLine = 'Verein: ' . $club['club_name'] . ($club['address'] ? ', ' . $club['address'] : '');
+
+            if ($besitz) {
+                $pdf->text($x0, 55, 'Besitznachweis - Fortbestehen des Bedürfnisses (§ 14 Abs. 4 WaffG)', 16, true);
+                $pdf->text($x0, 80, $clubLine, 10);
+                $pdf->text($x0, 96, $memberLine, 10);
+                $pdf->text($x0, 112, 'Betrachtungszeitraum (24 Monate): ' . self::de($from) . ' bis ' . self::de($to), 10);
+                $pdf->text($x0, 128, 'Bestätigte Einträge im Zeitraum: ' . count($rows) . '   Je Waffengattung zählt ein Nachweis pro Trainingstag.', 10, true);
+                $pdf->text($x0, 144, 'Quartale: acht aufeinanderfolgende Drei-Monats-Abschnitte bis heute. Orientierung; nur für Waffengattungen mit eigener Waffe in der WBK relevant.', 8);
+
+                $ev = self::possession($rows, $today);
+                $evCols = [['Waffengattung', 100], ['Trainingstage (24 Monate)', 140], ['Quartale mit Eintrag (von 8)', 150],
+                    ['Tage letzte 12 Monate', 120], ['Tage davor (12 Monate)', 120], ['Ergebnis', 132]];
+                $y = $head($pdf, $evCols, $x0, $tableW, 168);
+                $groups = ['kurz' => 'Kurzwaffen', 'lang' => 'Langwaffen'];
+                foreach ($groups as $k => $label) {
+                    $v = $ev[$k];
+                    $cells = [$label, (string)$v['days'], $v['quarters'] . ' von 8', (string)$v['recent'], (string)$v['older'], $v['result']];
+                    $x = $x0;
+                    foreach ($evCols as $n => [, $w]) {
+                        $pdf->text($x, $y, Pdf::fit($cells[$n], $w - 4, 9), 9, $n === 5);
+                        $x += $w;
+                    }
+                    $y += 16;
                 }
-                $time = $e['time_from'] ? $e['time_from'] . ($e['time_to'] ? '-' . $e['time_to'] : '') : '';
-                $cells = [
-                    (string)($i + 1), self::de($e['shot_date']), $time, $e['activity'] === 'competition' ? 'Wettkampf' : 'Training',
-                    $e['discipline'], $e['weapon_label'], $e['caliber'], (string)$e['shots'], $e['range_name'],
-                    trim((string)$e['confirmer'] . ' ' . (string)$e['confirmed_on']),
-                ];
-                $x = $x0;
-                foreach ($cols as $k => [, $w]) {
-                    $pdf->text($x, $y, Pdf::fit($cells[$k], $w - 4, 8), 8);
-                    $x += $w;
+                $y += 14;
+                foreach ($groups as $k => $label) {
+                    if ($y > 440) {
+                        $pdf->newPage();
+                        $y = 60;
+                    }
+                    $pdf->text($x0, $y, $label . ' - bestätigte Einträge', 10, true);
+                    $list = array_values(array_filter($rows, static fn(array $e): bool => $e['weapon_kind'] === $k));
+                    $y = $render($pdf, $head, $cols, $x0, $tableW, $list, $y + 16);
+                    $y += 12;
                 }
-                $y += 16;
+                $notes = self::NOTES_BESITZ;
+            } else {
+                $pdf->text($x0, 55, 'Schießbuchauszug - Nachweis der schießsportlichen Aktivität', 16, true);
+                $pdf->text($x0, 80, $clubLine, 10);
+                $pdf->text($x0, 96, $memberLine, 10);
+                $pdf->text($x0, 112, 'Zeitraum: ' . self::de($from) . ' bis ' . self::de($to), 10);
+                $pdf->text($x0, 128, 'Bestätigte Einträge: ' . count($rows) . '   Monate mit mindestens einem Eintrag: ' . count($months), 10, true);
+                $pdf->text($x0, 144, 'Orientierung § 14 Abs. 3 WaffG: in 12 Monaten jeden Monat mindestens einmal oder insgesamt 18 Mal.', 8);
+                $y = $render($pdf, $head, $cols, $x0, $tableW, $rows, 172);
+                $notes = self::NOTES;
             }
 
             if ($y > 450) {
@@ -224,7 +339,7 @@ final class Report
             $y += 36;
 
             $lines = [];
-            foreach (self::NOTES as $i => $note) {
+            foreach ($notes as $i => $note) {
                 foreach (explode("\n", wordwrap($note, 180, "\n", true)) as $k => $l) {
                     $lines[] = [$i === 0, ($k > 0 && $i > 0 ? '  ' : '') . $l];
                 }
@@ -240,7 +355,7 @@ final class Report
 
             $body = $pdf->output();
             header('Content-Type: application/pdf');
-            header('Content-Disposition: inline; filename="schiessbuchauszug-' . date('Y-m-d') . '.pdf"');
+            header('Content-Disposition: inline; filename="' . ($besitz ? 'besitznachweis-' : 'schiessbuchauszug-') . date('Y-m-d') . '.pdf"');
             header('Cache-Control: no-store');
             header('Content-Length: ' . strlen($body));
             echo $body;
