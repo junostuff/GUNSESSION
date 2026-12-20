@@ -7,7 +7,7 @@ const JOB_STATE = {
 };
 const JOB_END = ["done", "failed", "rolled_back"];
 const state = { user: null, club: { club_name: "Schießbuch" } };
-const auth = { mode: "login", totp: false, msg: null, ok: false };
+const auth = { mode: "login", totp: false, msg: null, ok: false, token: null };
 const root = document.getElementById("app");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const RANK = { user: 1, staff: 2, admin: 3 };
@@ -92,25 +92,48 @@ async function loadModules() {
 
 /* ---------- Anmeldung ---------- */
 function renderAuth() {
-  const isLogin = auth.mode === "login";
-  const form = h("form", { onsubmit: isLogin ? onLogin : onRegister, autocomplete: "on" },
-    ...(isLogin ? [] : [
-      ...field("Vorname", "first_name", "text", { required: true, maxlength: 80, autocomplete: "given-name" }),
-      ...field("Nachname", "last_name", "text", { required: true, maxlength: 80, autocomplete: "family-name" }),
-      ...field("Mitgliedsnummer (optional)", "member_no", "text", { maxlength: 40 }),
-    ]),
-    ...field("E-Mail", "email", "email", { required: true, autocomplete: "username" }),
-    ...field(isLogin ? "Passwort" : "Passwort (mindestens 12 Zeichen)", "password", "password",
-      isLogin ? { required: true, autocomplete: "current-password" } : { required: true, minlength: 12, autocomplete: "new-password" }),
-    isLogin && auth.totp ? field("Code der Authenticator-App", "totp", "text", { required: true, inputmode: "numeric", maxlength: 10, autocomplete: "one-time-code" }) : null,
-    msgBox(auth.msg, auth.ok),
-    h("button", { type: "submit" }, isLogin ? "Anmelden" : "Registrieren"),
-  );
-  const tab = (mode, text) => h("button", { type: "button", class: auth.mode === mode ? "" : "secondary",
-    onclick: () => { Object.assign(auth, { mode, msg: null, totp: false }); render(); } }, text);
+  const mode = auth.mode;
+  const goto = (m) => { Object.assign(auth, { mode: m, msg: null, totp: false }); render(); };
+  let form;
+  let tabs = null;
+  if (mode === "forgot") {
+    form = h("form", { onsubmit: onForgot },
+      h("p", { class: "muted" }, "Gib deine E-Mail-Adresse ein. Wenn ein aktives Konto existiert, schicken wir dir einen Link zum Zurücksetzen."),
+      ...field("E-Mail", "email", "email", { required: true, autocomplete: "username" }),
+      msgBox(auth.msg, auth.ok),
+      h("button", { type: "submit" }, "Link anfordern"),
+      h("button", { type: "button", class: "secondary", onclick: () => goto("login") }, "Zurück zur Anmeldung"));
+  } else if (mode === "reset") {
+    form = h("form", { onsubmit: onReset },
+      h("p", { class: "muted" }, "Lege ein neues Passwort fest."),
+      ...field("Neues Passwort (mindestens 12 Zeichen)", "new", "password", { required: true, minlength: 12, autocomplete: "new-password" }),
+      ...field("Neues Passwort wiederholen", "new_confirm", "password", { required: true, minlength: 12, autocomplete: "new-password" }),
+      msgBox(auth.msg, auth.ok),
+      h("button", { type: "submit" }, "Passwort speichern"),
+      h("button", { type: "button", class: "secondary", onclick: () => { location.hash = "#/"; goto("login"); } }, "Abbrechen"));
+  } else {
+    const isLogin = mode === "login";
+    form = h("form", { onsubmit: isLogin ? onLogin : onRegister, autocomplete: "on" },
+      ...(isLogin ? [] : [
+        ...field("Vorname", "first_name", "text", { required: true, maxlength: 80, autocomplete: "given-name" }),
+        ...field("Nachname", "last_name", "text", { required: true, maxlength: 80, autocomplete: "family-name" }),
+        ...field("Mitgliedsnummer (optional)", "member_no", "text", { maxlength: 40 }),
+      ]),
+      ...field("E-Mail", "email", "email", { required: true, autocomplete: "username" }),
+      ...field(isLogin ? "Passwort" : "Passwort (mindestens 12 Zeichen)", "password", "password",
+        isLogin ? { required: true, autocomplete: "current-password" } : { required: true, minlength: 12, autocomplete: "new-password" }),
+      isLogin ? null : field("Passwort wiederholen", "password_confirm", "password", { required: true, minlength: 12, autocomplete: "new-password" }),
+      isLogin && auth.totp ? field("Code der Authenticator-App", "totp", "text", { required: true, inputmode: "numeric", maxlength: 10, autocomplete: "one-time-code" }) : null,
+      msgBox(auth.msg, auth.ok),
+      h("button", { type: "submit" }, isLogin ? "Anmelden" : "Registrieren"),
+      isLogin ? h("button", { type: "button", class: "secondary small", onclick: () => goto("forgot") }, "Passwort vergessen?") : null,
+    );
+    const tab = (m, text) => h("button", { type: "button", class: auth.mode === m ? "" : "secondary", onclick: () => goto(m) }, text);
+    tabs = h("div", { class: "tabs" }, tab("login", "Anmelden"), tab("register", "Registrieren"));
+  }
   root.replaceChildren(h("div", { class: "auth" },
     h("h1", {}, state.club.club_name),
-    h("div", { class: "card" }, h("div", { class: "tabs" }, tab("login", "Anmelden"), tab("register", "Registrieren")), form),
+    h("div", { class: "card" }, tabs, form),
   ));
 }
 
@@ -134,9 +157,42 @@ async function onLogin(e) {
   }
 }
 
+async function onForgot(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  try {
+    const r = await api("POST", "auth/forgot", { email: f.get("email") });
+    Object.assign(auth, { mode: "login", msg: r.message, ok: true });
+  } catch (err) {
+    Object.assign(auth, { msg: err.message, ok: false });
+  }
+  renderAuth();
+}
+
+async function onReset(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  if (f.get("new") !== f.get("new_confirm")) {
+    Object.assign(auth, { msg: "Die beiden Passwörter stimmen nicht überein.", ok: false });
+    return renderAuth();
+  }
+  try {
+    await api("POST", "auth/reset", { token: auth.token, new: f.get("new"), new_confirm: f.get("new_confirm") });
+    Object.assign(auth, { mode: "login", msg: "Passwort geändert. Du kannst dich jetzt anmelden.", ok: true, token: null });
+    location.hash = "#/";
+  } catch (err) {
+    Object.assign(auth, { msg: err.message, ok: false });
+  }
+  renderAuth();
+}
+
 async function onRegister(e) {
   e.preventDefault();
   const f = new FormData(e.target);
+  if (f.get("password") !== f.get("password_confirm")) {
+    Object.assign(auth, { msg: "Die beiden Passwörter stimmen nicht überein.", ok: false });
+    return renderAuth();
+  }
   try {
     const r = await api("POST", "auth/register", {
       email: f.get("email"), password: f.get("password"), first_name: f.get("first_name"),
@@ -262,7 +318,7 @@ async function viewUsers(c) {
 }
 
 async function viewClub(c) {
-  const s = await api("GET", "club/settings");
+  const [s, mail] = await Promise.all([api("GET", "club/settings"), api("GET", "system/smtp")]);
   const out = h("div", {});
   const form = h("form", { onsubmit: async (e) => {
     e.preventDefault();
@@ -278,7 +334,53 @@ async function viewClub(c) {
     ...field("Vereinsname", "club_name", "text", { required: true, maxlength: 120, value: s.club_name }),
     ...field("Adresse", "address", "text", { maxlength: 300, value: s.address || "" }),
     out, h("button", { type: "submit" }, "Speichern"));
-  c.replaceChildren(h("div", { class: "card" }, h("h2", {}, "Vereinsdaten"), form));
+
+  const mout = h("div", {});
+  const secSel = h("select", { name: "security", id: "security" },
+    ...[["starttls", "STARTTLS (meist Port 587)"], ["ssl", "SSL/TLS (meist Port 465)"], ["none", "Unverschlüsselt (nicht empfohlen)"]]
+      .map(([v, t]) => h("option", Object.assign({ value: v }, v === mail.security ? { selected: true } : {}), t)));
+  const mform = h("form", { onsubmit: async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const body = {
+      host: f.get("host"), port: Number(f.get("port")), security: f.get("security"),
+      username: f.get("username") || null, from_email: f.get("from_email"),
+      from_name: f.get("from_name") || null, base_url: f.get("base_url"),
+    };
+    if (f.get("password")) body.password = f.get("password");
+    try {
+      await api("PUT", "system/smtp", body);
+      mout.replaceChildren(msgBox("Gespeichert.", true));
+      e.target.elements.password.value = "";
+    } catch (err) { mout.replaceChildren(msgBox(err.message, false)); }
+  } },
+    ...field("SMTP-Server", "host", "text", { required: true, maxlength: 253, value: mail.host, placeholder: "smtp.example.org" }),
+    ...field("Port", "port", "number", { required: true, min: 1, max: 65535, value: mail.port }),
+    h("label", { for: "security" }, "Verschlüsselung"), secSel,
+    ...field("Benutzername (leer, wenn keine Anmeldung nötig)", "username", "text", { maxlength: 254, value: mail.username || "", autocomplete: "off" }),
+    ...field(mail.has_password ? "Passwort (leer lassen = unverändert)" : "Passwort", "password", "password", { autocomplete: "new-password" }),
+    ...field("Absender-Adresse", "from_email", "email", { required: true, maxlength: 254, value: mail.from_email }),
+    ...field("Absender-Name (optional)", "from_name", "text", { maxlength: 80, value: mail.from_name || "" }),
+    ...field("Adresse dieser Seite (für Links in Mails)", "base_url", "url", { required: true, maxlength: 200, value: mail.base_url, placeholder: "https://schiessbuch.example.org" }),
+    mout, h("button", { type: "submit" }, "Speichern"));
+
+  const tout = h("div", {});
+  const tform = h("form", { onsubmit: async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    tout.replaceChildren(msgBox("Sende ...", true));
+    try {
+      await api("POST", "system/smtp/test", { to: f.get("to") });
+      tout.replaceChildren(msgBox("Testmail wurde angenommen. Bitte Postfach prüfen.", true));
+    } catch (err) { tout.replaceChildren(msgBox(err.message, false)); }
+  } },
+    ...field("Testmail senden an", "to", "email", { required: true, maxlength: 254 }),
+    tout, h("button", { type: "submit", class: "secondary" }, "Testmail senden"));
+
+  c.replaceChildren(
+    h("div", { class: "card" }, h("h2", {}, "Vereinsdaten"), form),
+    h("div", { class: "card" }, h("h2", {}, "E-Mail-Versand (SMTP)"),
+      h("p", { class: "muted" }, "Wird für „Passwort vergessen“ gebraucht. Speichere zuerst, dann sende eine Testmail."), mform, tform));
 }
 
 /* ---------- System: Updates und Module aus dem Repository ---------- */
@@ -392,19 +494,78 @@ async function viewProfile(c) {
   const form = h("form", { onsubmit: async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
+    if (f.get("new") !== f.get("new_confirm")) {
+      out.replaceChildren(msgBox("Die beiden neuen Passwörter stimmen nicht überein.", false));
+      return;
+    }
     try {
-      await api("POST", "auth/me/password", { current: f.get("current"), new: f.get("new") });
+      await api("POST", "auth/me/password", { current: f.get("current"), new: f.get("new"), new_confirm: f.get("new_confirm") });
       e.target.reset();
       out.replaceChildren(msgBox("Passwort geändert.", true));
     } catch (err) { out.replaceChildren(msgBox(err.message, false)); }
   } },
     ...field("Aktuelles Passwort", "current", "password", { required: true, autocomplete: "current-password" }),
     ...field("Neues Passwort (mindestens 12 Zeichen)", "new", "password", { required: true, minlength: 12, autocomplete: "new-password" }),
+    ...field("Neues Passwort wiederholen", "new_confirm", "password", { required: true, minlength: 12, autocomplete: "new-password" }),
     out, h("button", { type: "submit" }, "Passwort ändern"));
+
+  const tfBox = h("div", {});
+  const tfOut = h("div", {});
+  const showTf = (enabled) => {
+    if (enabled) {
+      tfBox.replaceChildren(
+        h("p", {}, "Die Zwei-Faktor-Anmeldung ist ", h("strong", {}, "eingeschaltet"), "."),
+        h("form", { onsubmit: async (e) => {
+          e.preventDefault();
+          const f = new FormData(e.target);
+          try {
+            await api("POST", "auth/2fa/disable", { password: f.get("password"), code: f.get("code").replace(/\s/g, "") });
+            showTf(false);
+            tfOut.replaceChildren(msgBox("2FA ausgeschaltet.", true));
+          } catch (err) { tfOut.replaceChildren(msgBox(err.message, false)); }
+        } },
+          ...field("Passwort", "tf_password", "password", { required: true, name: "password", autocomplete: "current-password" }),
+          ...field("Aktueller Code", "tf_code", "text", { required: true, name: "code", inputmode: "numeric", maxlength: 10, autocomplete: "one-time-code" }),
+          h("button", { type: "submit", class: "danger" }, "2FA ausschalten")));
+    } else {
+      tfBox.replaceChildren(
+        h("p", { class: "muted" }, "Schützt dein Konto zusätzlich mit einem Code aus einer Authenticator-App (z. B. Aegis, FreeOTP oder Google Authenticator)."),
+        h("form", { onsubmit: async (e) => {
+          e.preventDefault();
+          const f = new FormData(e.target);
+          try {
+            const r = await api("POST", "auth/2fa/setup", { password: f.get("password") });
+            tfOut.replaceChildren();
+            tfBox.replaceChildren(
+              h("p", {}, "1. Lege in der Authenticator-App einen neuen Eintrag an (zeitbasiert, 6 Stellen) und gib diesen Schlüssel ein:"),
+              h("p", {}, h("code", {}, r.secret)),
+              h("p", { class: "muted" }, "Oder öffne diesen Link auf dem Handy: ", h("a", { href: r.uri }, "In App öffnen")),
+              h("p", {}, "2. Gib danach den angezeigten 6-stelligen Code ein, um die Einrichtung abzuschließen:"),
+              h("form", { onsubmit: async (ev) => {
+                ev.preventDefault();
+                const g = new FormData(ev.target);
+                try {
+                  await api("POST", "auth/2fa/enable", { code: g.get("code").replace(/\s/g, "") });
+                  showTf(true);
+                  tfOut.replaceChildren(msgBox("2FA ist jetzt aktiv. Bei der nächsten Anmeldung wird der Code abgefragt.", true));
+                } catch (err) { tfOut.replaceChildren(msgBox(err.message, false)); }
+              } },
+                ...field("Code", "tf_enable_code", "text", { required: true, name: "code", inputmode: "numeric", maxlength: 10, autocomplete: "one-time-code" }),
+                h("button", { type: "submit" }, "Aktivieren"),
+                h("button", { type: "button", class: "secondary", onclick: () => viewProfile(c) }, "Abbrechen")));
+          } catch (err) { tfOut.replaceChildren(msgBox(err.message, false)); }
+        } },
+          ...field("Passwort zur Bestätigung", "tf_password", "password", { required: true, name: "password", autocomplete: "current-password" }),
+          h("button", { type: "submit" }, "2FA einrichten")));
+    }
+  };
+  showTf((await api("GET", "auth/2fa")).enabled);
+
   c.replaceChildren(
     h("div", { class: "card" }, h("h2", {}, "Mein Konto"),
       h("p", {}, u.first_name + " " + u.last_name), h("p", { class: "muted" }, u.email + (u.member_no ? " · Mitgl.-Nr. " + u.member_no : "") + " · " + ROLE[u.role])),
-    h("div", { class: "card" }, h("h2", {}, "Passwort ändern"), form));
+    h("div", { class: "card" }, h("h2", {}, "Passwort ändern"), form),
+    h("div", { class: "card" }, h("h2", {}, "Zwei-Faktor-Anmeldung (2FA)"), tfBox, tfOut));
 }
 
 /* ---------- Start ---------- */
@@ -412,6 +573,8 @@ window.addEventListener("hashchange", () => { if (state.user) render(); });
 (async function init() {
   try { state.club = await api("GET", "club/public"); } catch (e) { /* Standardname */ }
   try { state.user = await api("GET", "auth/me"); } catch (e) { state.user = null; }
+  const m = /^#\/reset\/([0-9a-f]{64})$/.exec(location.hash);
+  if (m && !state.user) Object.assign(auth, { mode: "reset", token: m[1] });
   if (state.user) await loadModules();
   render();
 })();
