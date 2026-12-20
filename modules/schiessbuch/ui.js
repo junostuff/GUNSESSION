@@ -7,6 +7,8 @@
   const ST = { pending: "Wartet auf Bestätigung", confirmed: "Bestätigt", rejected: "Abgelehnt" };
   const KIND = { kurz: "Kurzwaffe", lang: "Langwaffe" };
   let editing = null;
+  let standSession = null;
+  let showPast = false;
 
   const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   const fmtDate = (s) => s.split("-").reverse().join(".");
@@ -155,6 +157,137 @@
         h("tbody", {}, rows))) : h("p", { class: "muted" }, "Keine offenen Einträge.")));
   }
 
+  /* ---------- Termine und Check-in ---------- */
+  function weaponInputs(weapons) {
+    const wOpts = weapons.map((w) => [w.id, w.label + " (" + w.caliber + ")"]).concat([["", "Andere Waffe …"]]);
+    const wSel = select("weapon_id", "weapon_id", wOpts, wOpts[0][0]);
+    const other = h("div", {},
+      ...field("Waffe (Bezeichnung)", "w_label", "text", { maxlength: 80 }),
+      ...field("Kaliber", "w_cal", "text", { maxlength: 30 }),
+      h("label", { for: "w_kind" }, "Art"),
+      select("weapon_kind", "w_kind", [["kurz", "Kurzwaffe"], ["lang", "Langwaffe"]], "kurz"));
+    const sync = () => { other.hidden = wSel.value !== ""; };
+    wSel.addEventListener("change", sync);
+    sync();
+    return [h("label", { for: "weapon_id" }, "Waffe"), wSel, other];
+  }
+
+  function checkinForm(s, weapons, done, fail) {
+    const form = h("form", { onsubmit: async (ev) => {
+      ev.preventDefault();
+      const f = new FormData(form);
+      const body = {
+        activity: f.get("activity"), discipline: f.get("discipline"), shots: Number(f.get("shots")),
+        score: f.get("score") === "" ? null : Number(f.get("score")), note: f.get("note") || null,
+      };
+      if (f.get("weapon_id")) body.weapon_id = f.get("weapon_id");
+      else { body.weapon_label = f.get("w_label"); body.caliber = f.get("w_cal"); body.weapon_kind = f.get("weapon_kind"); }
+      try { await api("POST", BASE + "sessions/" + s.id + "/checkin", body); await done(); }
+      catch (err) { fail(err); }
+    } },
+      h("label", { for: "activity" }, "Art"),
+      select("activity", "activity", Object.entries(ACT), "training"),
+      ...field("Disziplin (z. B. 2.40 Sportpistole)", "discipline", "text", { required: true, maxlength: 120 }),
+      ...weaponInputs(weapons),
+      ...field("Schusszahl", "shots", "number", { required: true, min: 0, max: 10000 }),
+      ...field("Ergebnis (optional)", "score", "number", { min: 0 }),
+      ...field("Notiz (optional)", "note", "text", { maxlength: 500 }),
+      h("button", { type: "submit" }, "Einchecken"));
+    return form;
+  }
+
+  async function viewSessions(c) {
+    if (standSession) return viewStand(c);
+    const staff = SB.isStaff();
+    const [list, weapons] = await Promise.all([
+      api("GET", BASE + "sessions" + (showPast ? "?scope=past" : "")), api("GET", BASE + "weapons")]);
+    const out = h("div", {});
+    const fail = (err) => out.replaceChildren(msgBox(err.message, false));
+    const reload = () => viewSessions(c);
+    const cards = [];
+
+    if (staff) {
+      const form = h("form", { onsubmit: async (ev) => {
+        ev.preventDefault();
+        const f = new FormData(form);
+        try {
+          await api("POST", BASE + "sessions", {
+            title: f.get("title"), session_date: f.get("session_date"), time_from: f.get("time_from") || null,
+            time_to: f.get("time_to") || null, range_name: f.get("range_name"), note: f.get("note") || null });
+          await reload();
+        } catch (err) { fail(err); }
+      } },
+        ...field("Titel (z. B. Freitagstraining)", "title", "text", { required: true, maxlength: 120 }),
+        ...field("Datum", "session_date", "date", { required: true, value: today() }),
+        ...field("Von (optional)", "time_from", "time"),
+        ...field("Bis (optional)", "time_to", "time"),
+        ...field("Schießstand", "range_name", "text", { required: true, maxlength: 120, value: SB.state.club.club_name }),
+        ...field("Notiz (optional)", "note", "text", { maxlength: 500 }),
+        h("button", { type: "submit" }, "Termin anlegen"));
+      cards.push(h("div", { class: "card" }, h("h2", {}, "Neuer Termin"), form));
+    }
+
+    const rows = list.map((s) => {
+      const when = fmtDate(s.session_date) + (s.time_from ? ", " + s.time_from + (s.time_to ? "–" + s.time_to : "") : "");
+      let action;
+      if (s.my_entry) action = badge(s.my_status);
+      else if (s.is_today) action = h("details", {}, h("summary", {}, "Einchecken"), checkinForm(s, weapons, reload, fail));
+      else action = h("span", { class: "muted" }, s.session_date > today() ? "Noch nicht möglich" : "Vorbei");
+      const adminBtns = staff ? [
+        h("button", { class: "small", onclick: () => { standSession = s; viewSessions(c); } }, "Am Stand"),
+        h("button", { class: "small danger", onclick: async () => {
+          if (!confirm("Termin " + s.title + " löschen?")) return;
+          try { await api("DELETE", BASE + "sessions/" + s.id); await reload(); } catch (err) { fail(err); }
+        } }, "Löschen")] : null;
+      return h("tr", {},
+        h("td", {}, when), h("td", {}, s.title, s.note ? h("div", { class: "muted" }, s.note) : null),
+        h("td", {}, s.range_name), h("td", {}, String(s.checkins)), h("td", {}, action),
+        staff ? h("td", { class: "actions" }, adminBtns) : null);
+    });
+    const head = ["Wann", "Termin", "Stand", "Eingecheckt", ""].concat(staff ? [""] : []);
+    cards.push(h("div", { class: "card" }, h("h2", {}, showPast ? "Vergangene Termine" : "Kommende Termine"), out,
+      list.length ? h("div", { class: "scroll" }, h("table", {},
+        h("thead", {}, h("tr", {}, head.map((x) => h("th", {}, x)))), h("tbody", {}, rows)))
+        : h("p", { class: "muted" }, showPast ? "Keine vergangenen Termine." : "Keine Termine geplant."),
+      staff ? h("button", { class: "secondary small", onclick: () => { showPast = !showPast; reload(); } },
+        showPast ? "Kommende Termine" : "Vergangene Termine") : null));
+    c.replaceChildren(...cards);
+  }
+
+  async function viewStand(c) {
+    const s = standSession;
+    const rows = await api("GET", BASE + "sessions/" + s.id + "/entries");
+    const out = h("div", {});
+    const act = async (fn) => {
+      try { await fn(); } catch (err) { out.replaceChildren(msgBox(err.message, false)); return; }
+      await viewStand(c);
+    };
+    const pending = rows.filter((x) => x.status === "pending").length;
+    const trs = rows.map((en) => h("tr", {},
+      h("td", {}, en.member + (en.member_no ? " (" + en.member_no + ")" : "")), h("td", {}, en.discipline),
+      h("td", {}, en.weapon_label + " (" + en.caliber + ")"), h("td", {}, String(en.shots)),
+      h("td", {}, badge(en.status), en.reject_reason ? h("div", { class: "muted" }, en.reject_reason) : null),
+      h("td", { class: "actions" }, en.status === "pending" ? [
+        h("button", { class: "small", onclick: () => act(() => api("POST", BASE + "entries/" + en.id + "/confirm")) }, "Bestätigen"),
+        h("button", { class: "small danger", onclick: () => {
+          const reason = prompt("Grund der Ablehnung:");
+          if (reason && reason.trim()) act(() => api("POST", BASE + "entries/" + en.id + "/reject", { reason: reason.trim() }));
+        } }, "Ablehnen")] : null)));
+    c.replaceChildren(h("div", { class: "card" },
+      h("h2", {}, s.title + " am " + fmtDate(s.session_date)),
+      h("p", { class: "muted" }, rows.length + " eingecheckt, " + pending + " offen."),
+      out,
+      h("button", { class: "secondary", onclick: () => { standSession = null; viewSessions(c); } }, "Zurück zu den Terminen"),
+      pending > 0 ? h("button", { onclick: () => {
+        if (!confirm(pending + " offene Einträge bestätigen? Eigene Einträge werden übersprungen.")) return;
+        act(() => api("POST", BASE + "sessions/" + s.id + "/confirm-all"));
+      } }, "Alle offenen bestätigen") : null,
+      rows.length ? h("div", { class: "scroll" }, h("table", {},
+        h("thead", {}, h("tr", {}, ["Mitglied", "Disziplin", "Waffe", "Schüsse", "Status", ""].map((x) => h("th", {}, x)))),
+        h("tbody", {}, trs))) : h("p", { class: "muted" }, "Noch niemand eingecheckt.")));
+  }
+
+  SB.register({ path: "/sessions", label: "Termine", role: "user", view: (c) => { standSession = null; return viewSessions(c); } });
   SB.register({ path: "/book", label: "Schießbuch", role: "user", view: viewBook });
   SB.register({ path: "/weapons", label: "Waffen", role: "user", view: viewWeapons });
   SB.register({ path: "/confirm", label: "Bestätigen", role: "staff", view: viewConfirm });
