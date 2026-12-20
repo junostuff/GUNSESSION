@@ -9,26 +9,51 @@ source /root/.provision.env
 cd /tmp
 BASE=/var/www/schiessbuch
 
-# --- Hilfsfunktionen: Wiederholungen bei Netzwerkfehlern, DNS abwarten ---
+# --- DNS-Robustheit: manche Router vertragen parallele A/AAAA-Anfragen nicht ---
+DNS_FALLBACK_DONE=0
+dns_fallback() {
+  [[ $DNS_FALLBACK_DONE -eq 1 ]] && return 0
+  echo "Setze Fallback-DNS 8.8.8.8 / 1.1.1.1 ..."
+  printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\noptions single-request-reopen\n' > /etc/resolv.conf
+  DNS_FALLBACK_DONE=1
+}
+grep -q 'single-request' /etc/resolv.conf 2>/dev/null || echo 'options single-request-reopen' >> /etc/resolv.conf
+
+# --- Wiederholungen bei Netzwerkfehlern (ab dem 2. Fehlversuch Fallback-DNS) ---
 retry() {
   local n
   for n in 1 2 3 4 5; do
     "$@" && return 0
     echo "Fehlgeschlagen (Versuch ${n}/5): $* - warte 10 s ..."
+    [[ $n -ge 2 ]] && dns_fallback
     sleep 10
   done
   return 1
 }
-APT=(apt-get -o Acquire::Retries=5 -y)
+APT=(apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true -o Acquire::http::Timeout=30 -y)
 
-echo "Warte auf DNS ..."
+# apt dauerhaft auf IPv4 festlegen (vermeidet Probleme mit AAAA-Abfragen)
+mkdir -p /etc/apt/apt.conf.d
+echo 'Acquire::ForceIPv4 "true";' > /etc/apt/apt.conf.d/99force-ipv4
+
+# --- DNS prüfen (A und AAAA wie bei apt), sonst gleich Fallback-DNS setzen ---
+dns_test() { getent ahosts deb.debian.org >/dev/null 2>&1; }
+echo "Prüfe DNS ..."
 dns_ok=0
-for _ in {1..30}; do
-  if getent hosts deb.debian.org >/dev/null 2>&1; then dns_ok=1; break; fi
+for _ in {1..15}; do
+  if dns_test; then dns_ok=1; break; fi
   sleep 2
 done
 if [[ $dns_ok -ne 1 ]]; then
-  echo "FEHLER: DNS im Container funktioniert nicht. Mit SB_DNS_SERVER=<IP> einen erreichbaren DNS-Server setzen."
+  echo "WARNUNG: DNS im Container funktioniert nicht zuverlässig."
+  dns_fallback
+  for _ in {1..15}; do
+    if dns_test; then dns_ok=1; break; fi
+    sleep 2
+  done
+fi
+if [[ $dns_ok -ne 1 ]]; then
+  echo "FEHLER: DNS funktioniert auch mit Fallback nicht. Netzwerk (Bridge, Gateway, Firewall) prüfen."
   exit 1
 fi
 
@@ -64,7 +89,7 @@ id schiessbuch &>/dev/null || useradd --system --home-dir "$BASE" --shell /usr/s
 # --- Code aus GitHub holen ---
 TMP="$(mktemp -d)"; mkdir "$TMP/src"
 AUTH=(); [[ -n "${GH_TOKEN:-}" ]] && AUTH=(-H "Authorization: Bearer ${GH_TOKEN}")
-curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors "${AUTH[@]}" -H "Accept: application/vnd.github+json" \
+retry curl -4 -fsSL "${AUTH[@]}" -H "Accept: application/vnd.github+json" \
   "https://api.github.com/repos/${GH_REPO}/tarball/${GH_BRANCH}" -o "$TMP/repo.tgz" \
   || { echo "FEHLER: Download von GitHub fehlgeschlagen (Repo/Branch/Token prüfen)"; exit 1; }
 tar xzf "$TMP/repo.tgz" -C "$TMP/src" --strip-components=1
