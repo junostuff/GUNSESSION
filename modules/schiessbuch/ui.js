@@ -349,7 +349,7 @@
         parts.push(h("div", { class: "scroll" }, h("table", {},
           h("thead", {}, h("tr", {}, ["Datum", "Waffenart", "Disziplin", "Waffe", "Schüsse", "Stand"].map((x) => h("th", {}, x)))),
           h("tbody", {}, r.preview.map((e) => h("tr", {}, h("td", {}, fmtDate(e.date)), h("td", {}, KIND[e.kind]),
-            h("td", {}, e.discipline), h("td", {}, e.label + " (" + e.caliber + ")"), h("td", {}, String(e.shots)), h("td", {}, e.range))))))));
+            h("td", {}, e.discipline), h("td", {}, e.label + " (" + e.caliber + ")"), h("td", {}, String(e.shots)), h("td", {}, e.range)))))));
         if (r.to_import > r.preview.length) parts.push(h("p", { class: "muted" }, "Vorschau der ersten " + r.preview.length + " von " + r.to_import + " Einträgen."));
       }
       if (r.dry_run && r.ok && r.to_import > 0) {
