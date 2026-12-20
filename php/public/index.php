@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 use Schiessbuch\CoreRoutes;
 use Schiessbuch\Env;
+use Schiessbuch\GithubUpdate;
 use Schiessbuch\Http;
 use Schiessbuch\Modules;
 use Schiessbuch\Request;
@@ -13,7 +14,7 @@ use Schiessbuch\SystemRoutes;
 use Schiessbuch\Updater;
 
 $src = __DIR__ . '/../src/';
-foreach (['Support', 'Router', 'Auth', 'Packages', 'Updater', 'Modules', 'Routes', 'Setup'] as $f) {
+foreach (['Support', 'Router', 'Auth', 'Packages', 'Updater', 'Modules', 'Routes', 'GithubUpdate', 'Setup'] as $f) {
     require_once $src . $f . '.php';
 }
 
@@ -50,6 +51,7 @@ if (Updater::inMaintenance() && !($method === 'GET' && str_starts_with($path, '/
 $router = new Router();
 CoreRoutes::register($router);
 SystemRoutes::register($router);
+GithubUpdate::register($router);
 Setup::register($router);
 
 // Oberflächen-Skripte der aktiven Module (ui.js im Modulordner), von der Weboberfläche nach der Anmeldung geladen.

@@ -22,7 +22,7 @@ function h(tag, attrs, ...kids) {
     else if (v === true) el.setAttribute(k, "");
     else if (v !== false && v != null) el.setAttribute(k, v);
   }
-  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid);
+  for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) el.append(kid);
   return el;
 }
 
@@ -281,7 +281,7 @@ async function viewClub(c) {
   c.replaceChildren(h("div", { class: "card" }, h("h2", {}, "Vereinsdaten"), form));
 }
 
-/* ---------- System: Updates und Module ---------- */
+/* ---------- System: Updates und Module aus dem Repository ---------- */
 async function watchJob(id, out) {
   for (let i = 0; i < 180; i++) {
     let j = null;
@@ -298,24 +298,6 @@ async function watchJob(id, out) {
   throw new Error("Zeitüberschreitung beim Warten auf das Update");
 }
 
-async function runUpload(form, path, out, question, after) {
-  if (!confirm(question)) return;
-  const btn = form.querySelector("button[type=submit]");
-  btn.disabled = true;
-  out.replaceChildren(msgBox("Upload läuft ...", true));
-  try {
-    const fd = new FormData(form);
-    const sig = fd.get("signature");
-    if (!sig || !sig.size) fd.delete("signature");
-    const job = await api("POST", path, fd);
-    const j = await watchJob(job.id, out);
-    if (after) await after(j);
-  } catch (err) {
-    out.replaceChildren(msgBox(err.message, false));
-  }
-  btn.disabled = false;
-}
-
 async function viewSystem(c) {
   const info = await api("GET", "system/info");
   const rows = [
@@ -325,61 +307,83 @@ async function viewSystem(c) {
   const versionCard = h("div", { class: "card" }, h("h2", {}, "Version"),
     h("table", {}, h("tbody", {}, rows.map(([k, v]) => h("tr", {}, h("th", {}, k), h("td", {}, String(v)))))));
 
-  const coreOut = h("div", {});
-  const coreForm = h("form", { onsubmit: (e) => {
-    e.preventDefault();
-    runUpload(e.target, "system/updates", coreOut,
-      "Kern-Update jetzt einspielen? Währenddessen ist die Seite kurz im Wartungsmodus.",
+  const out = h("div", {});
+  const body = h("div", {});
+  const reloadBtn = () => h("button", { type: "button", onclick: () => location.reload() }, "Seite neu laden");
+  const start = async (path, question, after) => {
+    if (!confirm(question)) return;
+    out.replaceChildren(msgBox("Update wird vorbereitet ...", true));
+    try {
+      const job = await api("POST", path);
+      const j = await watchJob(job.id, out);
+      if (after) await after(j);
+    } catch (err) {
+      out.replaceChildren(msgBox(err.message, false));
+    }
+  };
+  const modAct = async (fn) => {
+    try { await fn(); await viewSystem(c); }
+    catch (err) { out.replaceChildren(msgBox(err.message, false)); }
+  };
+
+  async function load() {
+    body.replaceChildren(h("p", { class: "muted" }, "Prüfe GitHub ..."));
+    let p;
+    try { p = await api("GET", "system/repo"); }
+    catch (err) { body.replaceChildren(msgBox(err.message, false)); return; }
+    const core = p.core;
+    const coreBtn = core.target ? h("button", { type: "button", onclick: () => start("system/repo/core",
+      "Kern jetzt auf " + core.target + " aktualisieren? Währenddessen ist die Seite kurz im Wartungsmodus.",
       async (j) => {
         if (j.state !== "done") return;
-        coreOut.append(
-          h("button", { type: "button", onclick: () => location.reload() }, "Seite neu laden"), " ",
+        out.append(reloadBtn(), " ",
           h("button", { type: "button", class: "secondary", onclick: async () => {
             if (!confirm("Auf die vorherige Version zurücksetzen? Datenbank-Änderungen bleiben bestehen.")) return;
             try {
               await api("POST", "system/updates/" + j.id + "/rollback");
-              coreOut.replaceChildren(msgBox("Zurückgesetzt. Seite wird neu geladen.", true));
+              out.replaceChildren(msgBox("Zurückgesetzt. Seite wird neu geladen.", true));
               setTimeout(() => location.reload(), 1500);
-            } catch (err) { coreOut.replaceChildren(msgBox(err.message, false)); }
+            } catch (err) { out.replaceChildren(msgBox(err.message, false)); }
           } }, "Zurücksetzen"));
-      });
-  } },
-    h("p", { class: "muted" }, "Paket (.zip) mit tools/make-release.php bauen und hier hochladen. Die Signatur (.sig) liegt daneben."),
-    ...field("Paket (.zip)", "core_pkg", "file", { name: "package", accept: ".zip", required: true }),
-    ...field("Signatur (.sig)", "core_sig", "file", { name: "signature", accept: ".sig" }),
-    coreOut, h("button", { type: "submit" }, "Update einspielen"));
+      }) }, "Kern aktualisieren") : null;
+    const coreLine = h("p", {}, "Kern: installiert ", h("strong", {}, core.installed), ", im Repository ", h("strong", {}, core.available), ". ",
+      core.target ? "Update auf " + core.target + " verfügbar. " : "Der Kern ist aktuell. ", coreBtn);
 
-  const modOut = h("div", {});
-  const modAct = async (fn) => {
-    try { await fn(); await viewSystem(c); }
-    catch (err) { modOut.replaceChildren(msgBox(err.message, false)); }
-  };
-  const modRow = (m) => h("tr", {},
-    h("td", {}, m.key), h("td", {}, m.version), h("td", {}, m.depends.length ? m.depends.join(", ") : "–"),
-    h("td", {}, h("span", { class: "badge " + (m.enabled ? "active" : "disabled") }, m.enabled ? "Aktiv" : "Aus")),
-    h("td", { class: "actions" },
-      h("button", { class: "small secondary", onclick: () => modAct(() => api("PUT", "system/modules/" + m.key, { enabled: !m.enabled })) }, m.enabled ? "Ausschalten" : "Einschalten"),
-      h("button", { class: "small danger", onclick: () => confirm("Modul " + m.key + " entfernen? Die Daten des Moduls bleiben in der Datenbank erhalten.") && modAct(() => api("DELETE", "system/modules/" + m.key)) }, "Entfernen")));
-  const modForm = h("form", { onsubmit: (e) => {
-    e.preventDefault();
-    runUpload(e.target, "system/modules", modOut, "Modul jetzt installieren?", async (j) => {
-      if (j.state === "done") {
-        modOut.append(h("button", { type: "button", onclick: () => location.reload() }, "Seite neu laden"));
+    const repoMods = new Map(p.modules.map((m) => [m.key, m]));
+    const instMap = new Map(info.modules.map((m) => [m.key, m]));
+    const keys = [...new Set([...repoMods.keys(), ...instMap.keys()])].sort();
+    const STAT = { new: "Nicht installiert", update: "Update verfügbar", current: "Aktuell" };
+    const modRow = (key) => {
+      const r = repoMods.get(key);
+      const i = instMap.get(key);
+      const btns = [];
+      if (r && r.status !== "current") {
+        btns.push(h("button", { class: "small", onclick: () => start("system/repo/modules/" + key,
+          (i ? "Modul " + key + " aktualisieren?" : "Modul " + key + " installieren?"),
+          async (j) => { if (j.state === "done") out.append(reloadBtn()); }) }, i ? "Aktualisieren" : "Installieren"));
       }
-    });
-  } },
-    ...field("Modul-Paket (.zip)", "mod_pkg", "file", { name: "package", accept: ".zip", required: true }),
-    ...field("Signatur (.sig)", "mod_sig", "file", { name: "signature", accept: ".sig" }),
-    h("button", { type: "submit" }, "Modul installieren"));
-  const modCard = h("div", { class: "card" }, h("h2", {}, "Module"),
-    info.modules.length
+      if (i) {
+        btns.push(h("button", { class: "small secondary", onclick: () => modAct(() => api("PUT", "system/modules/" + key, { enabled: !i.enabled })) }, i.enabled ? "Ausschalten" : "Einschalten"));
+        btns.push(h("button", { class: "small danger", onclick: () => confirm("Modul " + key + " entfernen? Die Daten des Moduls bleiben in der Datenbank erhalten.") && modAct(() => api("DELETE", "system/modules/" + key)) }, "Entfernen"));
+      }
+      return h("tr", {}, h("td", {}, key), h("td", {}, i ? i.version : "–"),
+        h("td", {}, r ? STAT[r.status] : "Nur lokal"),
+        h("td", {}, i ? h("span", { class: "badge " + (i.enabled ? "active" : "disabled") }, i.enabled ? "Aktiv" : "Aus") : "–"),
+        h("td", { class: "actions" }, btns));
+    };
+    const modTable = keys.length
       ? h("div", { class: "scroll" }, h("table", {},
-        h("thead", {}, h("tr", {}, ["Modul", "Version", "Benötigt", "Status", ""].map((x) => h("th", {}, x)))),
-        h("tbody", {}, info.modules.map(modRow))))
-      : h("p", { class: "muted" }, "Noch keine Module installiert."),
-    modOut, modForm);
+        h("thead", {}, h("tr", {}, ["Modul", "Installiert", "Repository", "Status", ""].map((x) => h("th", {}, x)))),
+        h("tbody", {}, keys.map(modRow))))
+      : h("p", { class: "muted" }, "Keine Module im Repository gefunden.");
+    body.replaceChildren(
+      h("p", { class: "muted" }, "Quelle: " + p.repo + " (" + p.branch + "), ohne Signaturprüfung."),
+      coreLine, h("h3", {}, "Module"), modTable,
+      h("button", { type: "button", class: "secondary", onclick: () => load() }, "Erneut prüfen"));
+  }
 
-  c.replaceChildren(versionCard, h("div", { class: "card" }, h("h2", {}, "Kern-Update"), coreForm), modCard);
+  c.replaceChildren(versionCard, h("div", { class: "card" }, h("h2", {}, "Updates und Module aus dem Repository"), body, out));
+  load();
 }
 
 async function viewProfile(c) {
