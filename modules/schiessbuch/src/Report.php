@@ -95,6 +95,17 @@ final class Pdf
 
 final class Report
 {
+    /** Hinweise zu Erwerb und Besitz (§ 14 WaffG). Die erste Zeile ist die Überschrift. */
+    private const NOTES = [
+        'Hinweise zum Erwerb und Besitz von Waffen durch Sportschützen (§ 14 WaffG)',
+        '- Erwerb (Abs. 3): Der Schießsport mit erlaubnispflichtigen Schusswaffen wird seit mindestens 12 Monaten im Verein betrieben, und in den letzten 12 Monaten wurde in jedem ganzen Monat mindestens einmal oder insgesamt 18 Mal geschossen.',
+        '- Die zu erwerbende Waffe muss für eine Disziplin der Sportordnung des Schießsportverbandes zugelassen und erforderlich sein. Das bescheinigt der Schießsportverband, nicht der Verein.',
+        '- Innerhalb von sechs Monaten dürfen in der Regel nicht mehr als zwei Schusswaffen erworben werden.',
+        '- Mehr als drei halbautomatische Langwaffen oder mehr als zwei mehrschüssige Kurzwaffen für Patronenmunition: Der Verband muss zusätzlich bescheinigen, dass die Waffe für weitere Disziplinen oder den Wettkampfsport benötigt wird (Abs. 5).',
+        '- Besitz (Abs. 4): In den letzten 24 Monaten mit einer eigenen Waffe mindestens einmal alle drei Monate oder mindestens sechsmal innerhalb von jeweils 12 Monaten schießen. Zehn Jahre nach der ersten Eintragung genügt die Vereinsmitgliedschaft.',
+        'Maßgeblich sind Gesetz sowie die Vorgaben von Verband und Waffenbehörde. Dieser Hinweis ist keine Rechtsberatung.',
+    ];
+
     private static function dateParam(Request $req, string $key): ?string
     {
         $v = (string)($req->query[$key] ?? '');
@@ -210,6 +221,22 @@ final class Report
             $pdf->line($x0 + 300, $y, $x0 + 640, $y, 0.6);
             $pdf->text($x0, $y + 12, 'Ort, Datum', 8);
             $pdf->text($x0 + 300, $y + 12, 'Stempel und Unterschrift des Vereins / der Schießleitung', 8);
+            $y += 36;
+
+            $lines = [];
+            foreach (self::NOTES as $i => $note) {
+                foreach (explode("\n", wordwrap($note, 180, "\n", true)) as $k => $l) {
+                    $lines[] = [$i === 0, ($k > 0 && $i > 0 ? '  ' : '') . $l];
+                }
+            }
+            if ($y + count($lines) * 11 > 555) {
+                $pdf->newPage();
+                $y = 60;
+            }
+            foreach ($lines as [$bold, $l]) {
+                $pdf->text($x0, $y, $l, 7.5, $bold);
+                $y += 11;
+            }
 
             $body = $pdf->output();
             header('Content-Type: application/pdf');
