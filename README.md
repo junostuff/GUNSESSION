@@ -2,6 +2,8 @@
 
 Digitales Schießbuch für Schützenvereine: NFC-Check-in am Schießstand (Android-App), Verwaltungsweb, Reports für Behörden. Modular aufgebaut, Updates ausschließlich per Web-Upload.
 
+Repository: https://github.com/junostuff/veriens_schiessbuch
+
 > **Status:** Das Installationskonzept wird gerade neu aufgesetzt. Die unten beschriebenen Installer sind geplant und noch nicht alle im Repo vorhanden (siehe Abschnitt "Status").
 
 ## Voraussetzungen
@@ -17,11 +19,16 @@ Die Installation richtet auf dem Server Nginx, PostgreSQL und das Backend ein. E
 Für alle, die alles in einem Schritt auf der Kommandozeile erledigen wollen.
 
 ```bash
-# als root auf dem Debian-13-Server
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/<OWNER>/<REPO>/main/install/install.sh)"
+# als root auf dem Debian-13-Server (öffentliches Repo)
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/junostuff/veriens_schiessbuch/main/install/install.sh)"
 ```
 
-Bei einem privaten Repo wird der Aufruf mit einem Token (Lesezugriff auf "Contents") ausgeführt; das Script fragt danach, falls er nicht gesetzt ist.
+Bei einem privaten Repo wird der Aufruf mit einem Token (Fine-grained Token mit Lesezugriff auf "Contents") ausgeführt:
+
+```bash
+export SB_GH_TOKEN=<token>
+bash -c "$(curl -fsSL -H "Authorization: Bearer $SB_GH_TOKEN" -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/junostuff/veriens_schiessbuch/contents/install/install.sh?ref=main")"
+```
 
 Das Script
 
@@ -41,8 +48,10 @@ Für alle, die die Einrichtung im Browser erledigen möchten, zum Beispiel Verei
 **Schritt 1: Server vorbereiten (einmalig, als root)**
 
 ```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/<OWNER>/<REPO>/main/install/bootstrap.sh)"
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/junostuff/veriens_schiessbuch/main/install/bootstrap.sh)"
 ```
+
+(Bei privatem Repo wie oben mit Token und der GitHub-API-URL `.../contents/install/bootstrap.sh?ref=main`.)
 
 `bootstrap.sh` installiert Nginx, PostgreSQL und das Backend, legt aber noch keinen Admin an. Am Ende gibt es die Setup-Adresse und ein einmaliges **Setup-Token** aus.
 
