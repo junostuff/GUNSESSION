@@ -68,7 +68,7 @@
         sum.meets_18 ? "Die Zahl 18 ist erreicht." : "Bis 18 fehlen " + (18 - sum.total_12m) + "."),
       h("p", {}, sum.all_months_covered ? "In jedem der letzten 12 Monate gibt es einen bestätigten Eintrag."
         : "Nicht in jedem der letzten 12 Monate gibt es einen bestätigten Eintrag."),
-      h("p", {}, sum.months.map((m) => [h("span", { class: "badge " + (m.count > 0 ? "active" : "disabled"), title: m.month },
+      h("p", {}, sum.months.flatMap((m) => [h("span", { class: "badge " + (m.count > 0 ? "active" : "disabled"), title: m.month },
         m.month.slice(5) + "/" + m.month.slice(2, 4) + ": " + m.count), " "])),
       h("p", { class: "muted" }, sum.note),
       h("a", { href: "/api/v1/" + BASE + "export", download: "" }, "Bestätigte Einträge als CSV exportieren"),
