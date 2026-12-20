@@ -25,7 +25,7 @@ ask_yn() {         # ask_yn VAR "Frage" "j|n"
     esac
   done
 }
-gen_pw() {         # 24 Zeichen alphanumerisch
+gen_pw() {         # alphanumerisch, Länge als Argument
   local p; p="$(openssl rand -base64 64 | tr -dc 'A-Za-z0-9')"; echo "${p:0:${1:-24}}"
 }
 gen_hex() { openssl rand -hex "${1:-32}"; }
@@ -155,7 +155,11 @@ done
 # ---------- Provisionierung vorbereiten ----------
 umask 077
 ENV_FILE="$(mktemp)"; PROV_FILE="$(mktemp)"
-trap 'rm -f "$ENV_FILE" "$PROV_FILE"' EXIT
+cleanup() {
+  rm -f "$ENV_FILE" "$PROV_FILE"
+  pct exec "$CTID" -- rm -f /root/.provision.env /root/provision.sh >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
 
 cat > "$ENV_FILE" <<EOF
 CTID='${CTID}'
@@ -176,8 +180,10 @@ cat > "$PROV_FILE" <<'INNER'
 #!/usr/bin/env bash
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
+export LANG=C LC_ALL=C          # keine Perl-Locale-Warnungen während der Installation
 # shellcheck disable=SC1091
 source /root/.provision.env
+cd /tmp
 
 # Root-Passwort & Zeitzone
 echo "root:${ROOT_PW}" | chpasswd
@@ -186,13 +192,24 @@ echo "${TZ_NAME}" > /etc/timezone
 
 apt-get update
 apt-get -y upgrade
+apt-get -y install locales
+
+# Locale VOR PostgreSQL erzeugen, sonst entsteht ein SQL_ASCII-Cluster
+sed -i 's/^# *\(de_DE.UTF-8 UTF-8\)/\1/; s/^# *\(en_US.UTF-8 UTF-8\)/\1/' /etc/locale.gen
+locale-gen
+update-locale LANG=de_DE.UTF-8 LC_ALL=de_DE.UTF-8
+export LANG=de_DE.UTF-8 LC_ALL=de_DE.UTF-8
+
 apt-get -y install nginx postgresql postgresql-contrib openssl unzip curl ca-certificates ufw
 
 # --- PostgreSQL ---
 systemctl enable --now postgresql
+ENC="$(su postgres -c "psql -Atc 'SHOW server_encoding'" 2>/dev/null || true)"
+[[ "$ENC" == "UTF8" ]] || { echo "FEHLER: PostgreSQL-Cluster ist nicht UTF8 (ist: ${ENC:-?})"; exit 1; }
+
 su postgres -c "psql -v ON_ERROR_STOP=1" <<SQL
 CREATE ROLE "${DB_USER}" LOGIN PASSWORD '${DB_PASS}';
-CREATE DATABASE "${DB_NAME}" OWNER "${DB_USER}" ENCODING 'UTF8';
+CREATE DATABASE "${DB_NAME}" OWNER "${DB_USER}" ENCODING 'UTF8' TEMPLATE template0;
 SQL
 
 # --- Verzeichnisse (Release-basiert, Update nur per Web-Upload) ---
@@ -206,7 +223,6 @@ ln -sfn /var/www/schiessbuch/releases/initial /var/www/schiessbuch/current
 chown -R www-data:www-data /var/www/schiessbuch
 
 # --- TLS (optional selbstsigniert) ---
-SSL_BLOCK=""
 LISTEN_TLS=""
 if [[ "${TLS_MODE}" == "selfsigned" ]]; then
   mkdir -p /etc/nginx/ssl
@@ -259,11 +275,13 @@ nginx -t
 systemctl enable --now nginx
 systemctl reload nginx
 
-# --- Firewall ---
-ufw allow 22/tcp
-ufw allow 80/tcp
-[[ "${TLS_MODE}" == "selfsigned" ]] && ufw allow 443/tcp
-ufw --force enable
+# --- Firewall (im LXC ggf. nicht aktivierbar -> kein Abbruch) ---
+{
+  ufw allow 22/tcp
+  ufw allow 80/tcp
+  [[ "${TLS_MODE}" == "selfsigned" ]] && ufw allow 443/tcp
+  ufw --force enable
+} || echo "WARNUNG: ufw konnte nicht aktiviert werden (LXC-Einschränkung). Firewall ggf. am Proxmox-Host regeln."
 
 # --- credentials.txt ---
 IP="$(hostname -I | awk '{print $1}')"
@@ -304,14 +322,13 @@ pct push "$CTID" "$ENV_FILE"  /root/.provision.env --perms 0600
 pct push "$CTID" "$PROV_FILE" /root/provision.sh   --perms 0700
 info "Installiere Pakete und konfiguriere (dauert einige Minuten) ..."
 pct exec "$CTID" -- bash /root/provision.sh
-pct exec "$CTID" -- rm -f /root/provision.sh /root/.provision.env
 
 IP="$(pct exec "$CTID" -- hostname -I | awk '{print $1}')"
 echo
 echo "${C_G}==============================================${C_0}"
 echo " Fertig!  Container $CTID ($CT_HOSTNAME)"
-echo " IP         : $IP"
-echo " Webserver  : http://$IP/"
+echo " IP          : $IP"
+echo " Webserver   : http://$IP/"
 echo " Zugangsdaten: im Container unter /root/credentials.txt"
 echo "   anzeigen mit: pct exec $CTID -- cat /root/credentials.txt"
 echo "${C_G}==============================================${C_0}"
