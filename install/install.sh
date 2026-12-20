@@ -365,10 +365,14 @@ fi
 # ---------- Nginx ----------
 info "Konfiguriere Nginx ..."
 rm -f /etc/nginx/sites-enabled/default
-cat > /etc/nginx/conf.d/schiessbuch-limits.conf <<EOF
-server_tokens off;
-client_max_body_size ${UPLOAD_MB}m;
-EOF
+# server_tokens nur setzen, wenn die Direktive nicht schon anderswo in /etc/nginx aktiv ist
+# (nginx erlaubt sie im http-Block nur einmal; Debian setzt sie je nach Version bereits).
+{
+  if ! grep -rqE '^[[:space:]]*server_tokens[[:space:]]' --exclude=schiessbuch-limits.conf /etc/nginx; then
+    echo "server_tokens off;"
+  fi
+  echo "client_max_body_size ${UPLOAD_MB}m;"
+} > /etc/nginx/conf.d/schiessbuch-limits.conf
 
 cat > /etc/nginx/snippets/schiessbuch-app.conf <<'SNIP'
 root /var/www/schiessbuch/current/web/public;
