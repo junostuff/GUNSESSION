@@ -289,8 +289,98 @@
         h("tbody", {}, trs))) : h("p", { class: "muted" }, "Noch niemand eingecheckt.")));
   }
 
+  /* ---------- CSV-Import ---------- */
+  async function viewImport(c) {
+    const staff = SB.isStaff();
+    let members = [];
+    if (staff) {
+      try { members = (await api("GET", "users?status=active")).filter((u) => u.id !== SB.state.user.id); }
+      catch (e) { members = []; }
+    }
+    const out = h("div", {});
+    const sample = "\ufeffDatum;Waffenart;Disziplin;Waffe;Kaliber;Schüsse;Schießstand\r\n"
+      + "07.01.2025;Kurzwaffe;2.40 Sportpistole;Sportpistole;.22 lr;50;Vereinsstand\r\n"
+      + "28.01.2025;Langwaffe;1.35 Kleinkaliber Gewehr;Kleinkalibergewehr;.22 lr;40;Vereinsstand\r\n";
+    const sampleLink = h("a", { href: URL.createObjectURL(new Blob([sample], { type: "text/csv;charset=utf-8" })),
+      download: "schiessbuch-import-beispiel.csv" }, "Beispieldatei herunterladen");
+
+    const form = h("form", { onsubmit: (ev) => ev.preventDefault() },
+      h("p", { class: "muted" }, "Pflichtspalte ist \"Datum\" (TT.MM.JJJJ oder JJJJ-MM-TT). Weitere Spalten: Waffenart (Kurzwaffe, Langwaffe oder "
+        + "\"Kurzwaffe + Langwaffe\"), Disziplin, Waffe, Kaliber, Schüsse, Schießstand, Ergebnis, Von, Bis, Notiz. "
+        + "Was in der Datei fehlt, nehmen die Standardwerte unten."),
+      ...field("CSV-Datei", "file", "file", { accept: ".csv,.txt,text/csv" }),
+      h("label", { for: "weapon_kind" }, "Waffenart, wenn die Datei keine Spalte hat"),
+      select("weapon_kind", "weapon_kind", [["", "(keine)"], ["kurz", "Kurzwaffe"], ["lang", "Langwaffe"]], ""),
+      ...field("Disziplin Kurzwaffe", "discipline_kurz", "text", { maxlength: 120, placeholder: "2.40 Sportpistole" }),
+      ...field("Waffe Kurzwaffe", "weapon_kurz", "text", { maxlength: 80 }),
+      ...field("Kaliber Kurzwaffe", "caliber_kurz", "text", { maxlength: 30, placeholder: ".22 lr" }),
+      ...field("Disziplin Langwaffe", "discipline_lang", "text", { maxlength: 120, placeholder: "1.35 Kleinkaliber Gewehr" }),
+      ...field("Waffe Langwaffe", "weapon_lang", "text", { maxlength: 80 }),
+      ...field("Kaliber Langwaffe", "caliber_lang", "text", { maxlength: 30, placeholder: ".22 lr" }),
+      ...field("Schüsse je Eintrag", "shots", "number", { min: 0, max: 10000 }),
+      ...field("Schießstand", "range_name", "text", { maxlength: 120, value: SB.state.club.club_name }),
+      staff ? [h("label", { for: "user_id" }, "Importieren für"),
+        select("user_id", "user_id", [["", "Mich selbst"]].concat(members.map((u) => [u.id, u.last_name + ", " + u.first_name])), ""),
+        h("label", {}, h("input", { type: "checkbox", name: "confirm" }), " Als bestätigt importieren (nur für andere Mitglieder)")] : null,
+      h("p", {}, sampleLink),
+      h("button", { type: "button", onclick: () => run(true) }, "Prüfen"));
+
+    const readFile = async () => {
+      const file = form.elements.file.files[0];
+      if (!file) throw new Error("Bitte eine CSV-Datei wählen.");
+      const buf = await file.arrayBuffer();
+      try { return new TextDecoder("utf-8", { fatal: true }).decode(buf); }
+      catch (e) { return new TextDecoder("windows-1252").decode(buf); }
+    };
+
+    const show = (r) => {
+      const parts = [];
+      const text = r.dry_run
+        ? "Prüfung: " + r.to_import + " Einträge würden angelegt, " + r.duplicates + " Duplikate übersprungen, " + r.error_count + " Fehler."
+        : "Import: " + r.imported + " Einträge angelegt, " + r.duplicates + " Duplikate übersprungen, " + r.error_count + " Fehler.";
+      parts.push(msgBox(text, r.ok));
+      if (r.errors.length) {
+        parts.push(h("div", { class: "scroll" }, h("table", {},
+          h("thead", {}, h("tr", {}, ["Zeile", "Meldung"].map((x) => h("th", {}, x)))),
+          h("tbody", {}, r.errors.map((e) => h("tr", {}, h("td", {}, String(e.line)), h("td", {}, e.message)))))));
+        if (r.error_count > r.errors.length) parts.push(h("p", { class: "muted" }, "Es werden nur die ersten " + r.errors.length + " Fehler angezeigt."));
+      }
+      if (r.dry_run && r.preview.length) {
+        parts.push(h("div", { class: "scroll" }, h("table", {},
+          h("thead", {}, h("tr", {}, ["Datum", "Waffenart", "Disziplin", "Waffe", "Schüsse", "Stand"].map((x) => h("th", {}, x)))),
+          h("tbody", {}, r.preview.map((e) => h("tr", {}, h("td", {}, fmtDate(e.date)), h("td", {}, KIND[e.kind]),
+            h("td", {}, e.discipline), h("td", {}, e.label + " (" + e.caliber + ")"), h("td", {}, String(e.shots)), h("td", {}, e.range))))))));
+        if (r.to_import > r.preview.length) parts.push(h("p", { class: "muted" }, "Vorschau der ersten " + r.preview.length + " von " + r.to_import + " Einträgen."));
+      }
+      if (r.dry_run && r.ok && r.to_import > 0) {
+        parts.push(h("button", { type: "button", onclick: () => {
+          if (confirm(r.to_import + " Einträge jetzt importieren?")) run(false);
+        } }, "Jetzt importieren"));
+      }
+      out.replaceChildren(...parts);
+    };
+
+    const run = async (dry) => {
+      try {
+        const csv = await readFile();
+        const f = new FormData(form);
+        const defaults = {};
+        for (const k of ["weapon_kind", "discipline_kurz", "weapon_kurz", "caliber_kurz", "discipline_lang", "weapon_lang", "caliber_lang", "shots", "range_name"]) {
+          const v = f.get(k);
+          if (v) defaults[k] = String(v);
+        }
+        const body = { csv, dry_run: dry, defaults,
+          user_id: staff && f.get("user_id") ? f.get("user_id") : null, confirm: staff && f.get("confirm") === "on" };
+        show(await api("POST", BASE + "import", body));
+      } catch (err) { out.replaceChildren(msgBox(err.message, false)); }
+    };
+
+    c.replaceChildren(h("div", { class: "card" }, h("h2", {}, "CSV-Import"), form, out));
+  }
+
   SB.register({ path: "/sessions", label: "Termine", role: "user", view: (c) => { standSession = null; return viewSessions(c); } });
   SB.register({ path: "/book", label: "Schießbuch", role: "user", view: viewBook });
   SB.register({ path: "/weapons", label: "Waffen", role: "user", view: viewWeapons });
+  SB.register({ path: "/import", label: "CSV-Import", role: "user", view: viewImport });
   SB.register({ path: "/confirm", label: "Bestätigen", role: "staff", view: viewConfirm });
 })();
