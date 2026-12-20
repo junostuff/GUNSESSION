@@ -10,7 +10,7 @@ use Schiessbuch\Request;
 use Schiessbuch\ScopedRouter;
 use Throwable;
 
-/** CSV-Import von Schießbuch-Einträgen: erst prüfen (Trockenlauf), dann alles oder nichts importieren. */
+/** CSV-Import von Schießbuch-Einträgen: erst prüfen (Trockenlauf), dann alles oder nichts importieren. Nur für Betreiber. */
 final class Import
 {
     private const MAX_BYTES = 1048576;
@@ -306,6 +306,6 @@ final class Import
             Audit::log($me, 'book_import', 'user', $target, ['entries' => count($unique), 'confirmed' => $confirm]);
             $result['imported'] = count($unique);
             return $result;
-        });
+        }, 'admin');
     }
 }

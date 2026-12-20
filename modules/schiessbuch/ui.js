@@ -289,7 +289,7 @@
         h("tbody", {}, trs))) : h("p", { class: "muted" }, "Noch niemand eingecheckt.")));
   }
 
-  /* ---------- CSV-Import ---------- */
+  /* ---------- CSV-Import (nur Betreiber) ---------- */
   async function viewImport(c) {
     const staff = SB.isStaff();
     let members = [];
@@ -381,6 +381,6 @@
   SB.register({ path: "/sessions", label: "Termine", role: "user", view: (c) => { standSession = null; return viewSessions(c); } });
   SB.register({ path: "/book", label: "Schießbuch", role: "user", view: viewBook });
   SB.register({ path: "/weapons", label: "Waffen", role: "user", view: viewWeapons });
-  SB.register({ path: "/import", label: "CSV-Import", role: "user", view: viewImport });
+  SB.register({ path: "/import", label: "CSV-Import", role: "admin", view: viewImport });
   SB.register({ path: "/confirm", label: "Bestätigen", role: "staff", view: viewConfirm });
 })();
