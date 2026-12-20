@@ -10,6 +10,9 @@ const state = { user: null, club: { club_name: "Schießbuch" } };
 const auth = { mode: "login", totp: false, msg: null, ok: false };
 const root = document.getElementById("app");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const RANK = { user: 1, staff: 2, admin: 3 };
+const modRoutes = [];
+let modulesLoaded = false;
 
 function h(tag, attrs, ...kids) {
   const el = document.createElement(tag);
@@ -72,6 +75,21 @@ function setTitle() {
   document.title = state.club.club_name + " – Schießbuch";
 }
 
+/* ---------- Module ---------- */
+async function loadModules() {
+  if (modulesLoaded) return;
+  modulesLoaded = true;
+  let list = [];
+  try { list = await api("GET", "modules/ui"); } catch (e) { return; }
+  await Promise.all(list.map((m) => new Promise((resolve) => {
+    const s = document.createElement("script");
+    s.src = m.script;
+    s.onload = resolve;
+    s.onerror = resolve;
+    document.head.append(s);
+  })));
+}
+
 /* ---------- Anmeldung ---------- */
 function renderAuth() {
   const isLogin = auth.mode === "login";
@@ -106,6 +124,7 @@ async function onLogin(e) {
       email: f.get("email"), password: f.get("password"), totp: f.get("totp") || null, client_type: "web" });
     state.user = r.user;
     auth.msg = null; auth.totp = false;
+    await loadModules();
     location.hash = "#/";
     render();
   } catch (err) {
@@ -132,9 +151,16 @@ async function onRegister(e) {
 /* ---------- Rahmen ---------- */
 const isStaff = () => state.user.role === "admin" || state.user.role === "range_officer";
 const isAdmin = () => state.user.role === "admin";
+const myRank = () => (isAdmin() ? 3 : isStaff() ? 2 : 1);
+
+window.SB = {
+  h, api, field, msgBox, state, isStaff, isAdmin,
+  register: (route) => { modRoutes.push(route); },
+};
 
 function routes() {
   const r = [{ path: "/", label: "Übersicht", view: viewHome }];
+  for (const m of modRoutes) if ((RANK[m.role] || 1) <= myRank()) r.push(m);
   if (isStaff()) r.push({ path: "/users", label: "Mitglieder", view: viewUsers });
   if (isAdmin()) r.push({ path: "/club", label: "Verein", view: viewClub });
   if (isAdmin()) r.push({ path: "/system", label: "System", view: viewSystem });
@@ -183,7 +209,7 @@ async function viewHome(c) {
       h("p", {}, pend.length + (pend.length === 1 ? " Konto wartet" : " Konten warten") + " auf Freigabe. "),
       h("a", { href: "#/users" }, "Jetzt prüfen")));
   }
-  c.append(h("div", { class: "grid" }, cards));
+  if (!modRoutes.length) c.append(h("div", { class: "grid" }, cards));
 }
 
 async function viewUsers(c) {
@@ -336,7 +362,11 @@ async function viewSystem(c) {
       h("button", { class: "small danger", onclick: () => confirm("Modul " + m.key + " entfernen? Die Daten des Moduls bleiben in der Datenbank erhalten.") && modAct(() => api("DELETE", "system/modules/" + m.key)) }, "Entfernen")));
   const modForm = h("form", { onsubmit: (e) => {
     e.preventDefault();
-    runUpload(e.target, "system/modules", modOut, "Modul jetzt installieren?", async (j) => { if (j.state === "done") await viewSystem(c); });
+    runUpload(e.target, "system/modules", modOut, "Modul jetzt installieren?", async (j) => {
+      if (j.state === "done") {
+        modOut.append(h("button", { type: "button", onclick: () => location.reload() }, "Seite neu laden"));
+      }
+    });
   } },
     ...field("Modul-Paket (.zip)", "mod_pkg", "file", { name: "package", accept: ".zip", required: true }),
     ...field("Signatur (.sig)", "mod_sig", "file", { name: "signature", accept: ".sig" }),
@@ -378,5 +408,6 @@ window.addEventListener("hashchange", () => { if (state.user) render(); });
 (async function init() {
   try { state.club = await api("GET", "club/public"); } catch (e) { /* Standardname */ }
   try { state.user = await api("GET", "auth/me"); } catch (e) { state.user = null; }
+  if (state.user) await loadModules();
   render();
 })();

@@ -1,0 +1,11 @@
+<?php
+declare(strict_types=1);
+
+use Schiessbuch\Mod\Book\Routes;
+use Schiessbuch\ScopedRouter;
+
+require_once __DIR__ . '/src/Routes.php';
+
+return static function (ScopedRouter $r): void {
+    Routes::register($r);
+};

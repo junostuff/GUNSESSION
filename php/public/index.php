@@ -52,6 +52,18 @@ CoreRoutes::register($router);
 SystemRoutes::register($router);
 Setup::register($router);
 
+// Oberflächen-Skripte der aktiven Module (ui.js im Modulordner), von der Weboberfläche nach der Anmeldung geladen.
+$router->add('GET', '/modules/ui', static function (Request $req): array {
+    $out = [];
+    foreach (Modules::all() as $m) {
+        $dir = Env::base() . '/shared/modules/' . $m['key'] . '/current';
+        if ($m['enabled'] && is_file($dir . '/ui.js')) {
+            $out[] = ['key' => $m['key'], 'script' => '/api/v1/' . $m['key'] . '/ui.js?v=' . rawurlencode($m['version'])];
+        }
+    }
+    return $out;
+}, 'user');
+
 // Module: shared/modules/<key>/current/module.php liefert eine Funktion function (ScopedRouter $r): void.
 // Ein defektes Modul wird protokolliert und übersprungen, der Kern bleibt erreichbar.
 foreach (Modules::enabledPaths() as $key => $dir) {

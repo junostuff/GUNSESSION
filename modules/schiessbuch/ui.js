@@ -1,0 +1,159 @@
+(function () {
+  "use strict";
+  const SB = window.SB;
+  const { h, api, field, msgBox } = SB;
+  const BASE = "schiessbuch/";
+  const ACT = { training: "Training", competition: "Wettkampf" };
+  const ST = { pending: "Wartet auf Bestätigung", confirmed: "Bestätigt", rejected: "Abgelehnt" };
+  const KIND = { kurz: "Kurzwaffe", lang: "Langwaffe" };
+  let editing = null;
+
+  const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  const fmtDate = (s) => s.split("-").reverse().join(".");
+  const badge = (st) => h("span", { class: "badge " + (st === "confirmed" ? "active" : st === "rejected" ? "disabled" : "pending") }, ST[st]);
+  const select = (name, id, options, value) => h("select", { name, id },
+    options.map(([v, t]) => h("option", Object.assign({ value: v }, v === value ? { selected: true } : {}), t)));
+
+  async function viewBook(c) {
+    const [weapons, sum, entries] = await Promise.all([
+      api("GET", BASE + "weapons"), api("GET", BASE + "summary"), api("GET", BASE + "entries")]);
+    const e = editing;
+    const out = h("div", {});
+
+    const wOpts = weapons.map((w) => [w.id, w.label + " (" + w.caliber + ")"]).concat([["", "Andere Waffe …"]]);
+    const wSel = select("weapon_id", "weapon_id", wOpts, e ? (e.weapon_id || "") : wOpts[0][0]);
+    const other = h("div", {},
+      ...field("Waffe (Bezeichnung)", "w_label", "text", { maxlength: 80, value: e && !e.weapon_id ? e.weapon_label : "" }),
+      ...field("Kaliber", "w_cal", "text", { maxlength: 30, value: e && !e.weapon_id ? e.caliber : "" }),
+      h("label", { for: "w_kind" }, "Art"),
+      select("weapon_kind", "w_kind", [["kurz", "Kurzwaffe"], ["lang", "Langwaffe"]], e ? e.weapon_kind : "kurz"));
+    const sync = () => { other.hidden = wSel.value !== ""; };
+    wSel.addEventListener("change", sync);
+    sync();
+
+    const form = h("form", { onsubmit: async (ev) => {
+      ev.preventDefault();
+      const f = new FormData(form);
+      const body = {
+        shot_date: f.get("shot_date"), time_from: f.get("time_from") || null, time_to: f.get("time_to") || null,
+        activity: f.get("activity"), discipline: f.get("discipline"), shots: Number(f.get("shots")),
+        score: f.get("score") === "" ? null : Number(f.get("score")), range_name: f.get("range_name"), note: f.get("note") || null,
+      };
+      if (f.get("weapon_id")) body.weapon_id = f.get("weapon_id");
+      else { body.weapon_label = f.get("w_label"); body.caliber = f.get("w_cal"); body.weapon_kind = f.get("weapon_kind"); }
+      try {
+        if (editing) await api("PUT", BASE + "entries/" + editing.id, body);
+        else await api("POST", BASE + "entries", body);
+        editing = null;
+        await viewBook(c);
+      } catch (err) { out.replaceChildren(msgBox(err.message, false)); }
+    } },
+      ...field("Datum", "shot_date", "date", { required: true, max: today(), value: e ? e.shot_date : today() }),
+      ...field("Von (optional)", "time_from", "time", { value: (e && e.time_from) || "" }),
+      ...field("Bis (optional)", "time_to", "time", { value: (e && e.time_to) || "" }),
+      h("label", { for: "activity" }, "Art"),
+      select("activity", "activity", Object.entries(ACT), e ? e.activity : "training"),
+      ...field("Disziplin (z. B. 2.40 Sportpistole)", "discipline", "text", { required: true, maxlength: 120, value: e ? e.discipline : "" }),
+      h("label", { for: "weapon_id" }, "Waffe"), wSel, other,
+      ...field("Schusszahl", "shots", "number", { required: true, min: 0, max: 10000, value: e ? e.shots : "" }),
+      ...field("Ergebnis (optional)", "score", "number", { min: 0, value: e && e.score != null ? e.score : "" }),
+      ...field("Schießstand", "range_name", "text", { required: true, maxlength: 120, value: e ? e.range_name : SB.state.club.club_name }),
+      ...field("Notiz (optional)", "note", "text", { maxlength: 500, value: (e && e.note) || "" }),
+      out,
+      h("button", { type: "submit" }, e ? "Änderung speichern" : "Eintrag speichern"),
+      e ? h("button", { type: "button", class: "secondary", onclick: async () => { editing = null; await viewBook(c); } }, "Abbrechen") : null);
+
+    const sumCard = h("div", { class: "card" }, h("h2", {}, "Übersicht der letzten 12 Monate"),
+      h("p", {}, h("strong", {}, String(sum.total_12m)), " bestätigte Einträge. ",
+        sum.meets_18 ? "Die Zahl 18 ist erreicht." : "Bis 18 fehlen " + (18 - sum.total_12m) + "."),
+      h("p", {}, sum.all_months_covered ? "In jedem der letzten 12 Monate gibt es einen bestätigten Eintrag."
+        : "Nicht in jedem der letzten 12 Monate gibt es einen bestätigten Eintrag."),
+      h("p", {}, sum.months.map((m) => [h("span", { class: "badge " + (m.count > 0 ? "active" : "disabled"), title: m.month },
+        m.month.slice(5) + "/" + m.month.slice(2, 4) + ": " + m.count), " "])),
+      h("p", { class: "muted" }, sum.note),
+      h("a", { href: "/api/v1/" + BASE + "export", download: "" }, "Bestätigte Einträge als CSV exportieren"));
+
+    const rows = entries.map((en) => h("tr", {},
+      h("td", {}, fmtDate(en.shot_date)), h("td", {}, en.discipline),
+      h("td", {}, en.weapon_label + " (" + en.caliber + ")"), h("td", {}, String(en.shots)),
+      h("td", {}, en.range_name),
+      h("td", {}, badge(en.status), en.reject_reason ? h("div", { class: "muted" }, en.reject_reason) : null),
+      h("td", { class: "actions" }, en.status === "confirmed" ? null : [
+        h("button", { class: "small secondary", onclick: async () => { editing = en; await viewBook(c); window.scrollTo(0, 0); } }, "Bearbeiten"),
+        h("button", { class: "small danger", onclick: async () => {
+          if (!confirm("Eintrag vom " + fmtDate(en.shot_date) + " löschen?")) return;
+          try { await api("DELETE", BASE + "entries/" + en.id); await viewBook(c); }
+          catch (err) { out.replaceChildren(msgBox(err.message, false)); }
+        } }, "Löschen")])));
+    const list = h("div", { class: "card" }, h("h2", {}, "Meine Einträge"),
+      entries.length ? h("div", { class: "scroll" }, h("table", {},
+        h("thead", {}, h("tr", {}, ["Datum", "Disziplin", "Waffe", "Schüsse", "Stand", "Status", ""].map((x) => h("th", {}, x)))),
+        h("tbody", {}, rows)))
+        : h("p", { class: "muted" }, "Noch keine Einträge."));
+
+    c.replaceChildren(sumCard, h("div", { class: "card" }, h("h2", {}, e ? "Eintrag bearbeiten" : "Neuer Eintrag"), form), list);
+  }
+
+  async function viewWeapons(c) {
+    const weapons = await api("GET", BASE + "weapons");
+    const out = h("div", {});
+    const form = h("form", { onsubmit: async (ev) => {
+      ev.preventDefault();
+      const f = new FormData(form);
+      try {
+        await api("POST", BASE + "weapons", {
+          label: f.get("label"), manufacturer: f.get("manufacturer") || null, model: f.get("model") || null,
+          caliber: f.get("caliber"), kind: f.get("kind"), wbk_no: f.get("wbk_no") || null });
+        await viewWeapons(c);
+      } catch (err) { out.replaceChildren(msgBox(err.message, false)); }
+    } },
+      ...field("Bezeichnung (z. B. Sportpistole)", "label", "text", { required: true, maxlength: 80 }),
+      ...field("Hersteller (optional)", "manufacturer", "text", { maxlength: 80 }),
+      ...field("Modell (optional)", "model", "text", { maxlength: 80 }),
+      ...field("Kaliber", "caliber", "text", { required: true, maxlength: 30 }),
+      h("label", { for: "kind" }, "Art"), select("kind", "kind", [["kurz", "Kurzwaffe"], ["lang", "Langwaffe"]], "kurz"),
+      ...field("WBK-Nummer (optional)", "wbk_no", "text", { maxlength: 40 }),
+      out, h("button", { type: "submit" }, "Waffe anlegen"));
+    const rows = weapons.map((w) => h("tr", {},
+      h("td", {}, w.label), h("td", {}, [w.manufacturer, w.model].filter(Boolean).join(" ") || "–"),
+      h("td", {}, w.caliber), h("td", {}, KIND[w.kind]), h("td", {}, w.wbk_no || "–"),
+      h("td", { class: "actions" }, h("button", { class: "small danger", onclick: async () => {
+        if (!confirm(w.label + " löschen? Bestehende Einträge behalten ihre Waffenangabe.")) return;
+        try { await api("DELETE", BASE + "weapons/" + w.id); await viewWeapons(c); }
+        catch (err) { out.replaceChildren(msgBox(err.message, false)); }
+      } }, "Löschen"))));
+    c.replaceChildren(
+      h("div", { class: "card" }, h("h2", {}, "Meine Waffen"),
+        weapons.length ? h("div", { class: "scroll" }, h("table", {},
+          h("thead", {}, h("tr", {}, ["Bezeichnung", "Hersteller / Modell", "Kaliber", "Art", "WBK", ""].map((x) => h("th", {}, x)))),
+          h("tbody", {}, rows))) : h("p", { class: "muted" }, "Noch keine Waffen angelegt.")),
+      h("div", { class: "card" }, h("h2", {}, "Neue Waffe"), form));
+  }
+
+  async function viewConfirm(c) {
+    const list = await api("GET", BASE + "entries/pending");
+    const out = h("div", {});
+    const act = async (fn) => {
+      try { await fn(); await viewConfirm(c); }
+      catch (err) { out.replaceChildren(msgBox(err.message, false)); }
+    };
+    const rows = list.map((en) => h("tr", {},
+      h("td", {}, fmtDate(en.shot_date)), h("td", {}, en.member + (en.member_no ? " (" + en.member_no + ")" : "")),
+      h("td", {}, en.discipline), h("td", {}, en.weapon_label + " (" + en.caliber + ")"),
+      h("td", {}, String(en.shots)), h("td", {}, en.range_name),
+      h("td", { class: "actions" },
+        h("button", { class: "small", onclick: () => act(() => api("POST", BASE + "entries/" + en.id + "/confirm")) }, "Bestätigen"),
+        h("button", { class: "small danger", onclick: () => {
+          const reason = prompt("Grund der Ablehnung:");
+          if (reason && reason.trim()) act(() => api("POST", BASE + "entries/" + en.id + "/reject", { reason: reason.trim() }));
+        } }, "Ablehnen"))));
+    c.replaceChildren(h("div", { class: "card" }, h("h2", {}, "Einträge zur Bestätigung"), out,
+      list.length ? h("div", { class: "scroll" }, h("table", {},
+        h("thead", {}, h("tr", {}, ["Datum", "Mitglied", "Disziplin", "Waffe", "Schüsse", "Stand", ""].map((x) => h("th", {}, x)))),
+        h("tbody", {}, rows))) : h("p", { class: "muted" }, "Keine offenen Einträge.")));
+  }
+
+  SB.register({ path: "/book", label: "Schießbuch", role: "user", view: viewBook });
+  SB.register({ path: "/weapons", label: "Waffen", role: "user", view: viewWeapons });
+  SB.register({ path: "/confirm", label: "Bestätigen", role: "staff", view: viewConfirm });
+})();
