@@ -28,6 +28,14 @@ if ($path === '') {
     $path = '/';
 }
 
+if ($method === 'GET' && $path === '/health') {
+    Http::json(200, [
+        'status' => 'ok',
+        'version' => (new Updater())->currentVersion(),
+        'modules' => array_keys(Modules::enabledPaths()),
+    ]);
+}
+
 if (!str_starts_with($path, '/system')) {
     Http::error(404, 'not_found', 'Nicht gefunden');
 }
