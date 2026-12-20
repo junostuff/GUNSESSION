@@ -121,13 +121,23 @@ ask TEMPLATE_STORAGE "Storage für Templates" "local"
 echo
 ask BRIDGE "Netzwerk-Bridge" "vmbr0"
 ask VLAN   "VLAN-Tag (leer = keins)" ""
-ask NET_MODE "IP-Konfiguration (dhcp/static)" "dhcp"
+ask NET_MODE "IPv4-Konfiguration (dhcp/static)" "dhcp"
 IP_CIDR=""; GATEWAY=""
 if [[ "${NET_MODE,,}" == "static" ]]; then
-  ask IP_CIDR "IP-Adresse mit Prefix (z.B. 192.168.1.50/24)" ""
-  ask GATEWAY "Gateway" ""
+  ask IP_CIDR "IPv4-Adresse mit Prefix (z.B. 192.168.1.50/24)" ""
+  ask GATEWAY "IPv4-Gateway" ""
   [[ -n "$IP_CIDR" && -n "$GATEWAY" ]] || die "IP und Gateway sind bei static Pflicht."
 fi
+ask IP6_MODE "IPv6 (auto = SLAAC, dhcp, static, off)" "auto"
+IP6_CIDR=""; GATEWAY6=""
+case "${IP6_MODE,,}" in
+  auto|dhcp|off) ;;
+  static)
+    ask IP6_CIDR "IPv6-Adresse mit Prefix (z.B. 2001:db8::50/64)" ""
+    ask GATEWAY6 "IPv6-Gateway" ""
+    [[ -n "$IP6_CIDR" && -n "$GATEWAY6" ]] || die "IPv6-Adresse und Gateway sind bei static Pflicht." ;;
+  *) die "IPv6-Modus muss auto, dhcp, static oder off sein." ;;
+esac
 ask DNS_SERVER "DNS-Server (leer = Host-Einstellung)" ""
 ask DOMAIN "Domain/Servername für Nginx (z.B. schiessbuch.example.de, _ = beliebig)" "_"
 
@@ -164,7 +174,7 @@ echo "${C_B}--- Zusammenfassung ---${C_0}"
 cat <<EOF
  CTID/Hostname : $CTID / $CT_HOSTNAME
  Ressourcen    : ${CORES} Kerne, ${RAM} MB RAM, ${SWAP} MB Swap, ${DISK_GB} GB auf $STORAGE
- Netzwerk      : $BRIDGE ${VLAN:+(VLAN $VLAN) }- ${NET_MODE}${IP_CIDR:+ $IP_CIDR gw $GATEWAY}
+ Netzwerk      : $BRIDGE ${VLAN:+(VLAN $VLAN) }- IPv4 ${NET_MODE}${IP_CIDR:+ $IP_CIDR gw $GATEWAY}, IPv6 ${IP6_MODE}${IP6_CIDR:+ $IP6_CIDR gw $GATEWAY6}
  Domain        : $DOMAIN
  Datenbank     : PostgreSQL, DB=$DB_NAME, User=$DB_USER
  Code          : $GH_REPO @ $GH_BRANCH $([[ -n $GH_TOKEN ]] && echo "(mit Token)" || echo "(öffentlich)")
@@ -192,6 +202,12 @@ fi
 NET="name=eth0,bridge=${BRIDGE}"
 [[ -n "$VLAN" ]] && NET+=",tag=${VLAN}"
 if [[ "${NET_MODE,,}" == "static" ]]; then NET+=",ip=${IP_CIDR},gw=${GATEWAY}"; else NET+=",ip=dhcp"; fi
+case "${IP6_MODE,,}" in
+  auto)   NET+=",ip6=auto" ;;
+  dhcp)   NET+=",ip6=dhcp" ;;
+  static) NET+=",ip6=${IP6_CIDR},gw6=${GATEWAY6}" ;;
+  off)    ;;
+esac
 
 ARGS=(
   "$CTID" "${TEMPLATE_STORAGE}:vztmpl/${TEMPLATE}"
