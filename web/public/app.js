@@ -1,9 +1,15 @@
 "use strict";
 const ROLE = { shooter: "Schütze", range_officer: "Beauftragter", admin: "Betreiber" };
 const STATUS = { pending: "Wartet auf Freigabe", active: "Aktiv", disabled: "Gesperrt" };
+const JOB_STATE = {
+  verified: "Paket geprüft", backup: "Datenbank-Backup", applying: "Dateien werden entpackt", migrating: "Datenbank wird migriert",
+  health_check: "Funktionsprüfung", done: "Fertig", failed: "Fehlgeschlagen", rolled_back: "Zurückgesetzt",
+};
+const JOB_END = ["done", "failed", "rolled_back"];
 const state = { user: null, club: { club_name: "Schießbuch" } };
 const auth = { mode: "login", totp: false, msg: null, ok: false };
 const root = document.getElementById("app");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function h(tag, attrs, ...kids) {
   const el = document.createElement(tag);
@@ -30,7 +36,9 @@ function tryRefresh() {
 
 async function api(method, path, body, retry = true) {
   const opt = { method, credentials: "same-origin", headers: { "X-SB-CSRF": "1" } };
-  if (body !== undefined) {
+  if (body instanceof FormData) {
+    opt.body = body;
+  } else if (body !== undefined) {
     opt.headers["Content-Type"] = "application/json";
     opt.body = JSON.stringify(body);
   }
@@ -43,7 +51,8 @@ async function api(method, path, body, retry = true) {
   try { data = await res.json(); } catch (e) { /* leer */ }
   if (!res.ok) {
     const e = data && data.error;
-    const err = new Error(e && e.message ? e.message : "Fehler " + res.status);
+    const fallback = res.status === 413 ? "Die Datei ist größer als das erlaubte Upload-Limit." : "Fehler " + res.status;
+    const err = new Error(e && e.message ? e.message : fallback);
     err.status = res.status;
     err.code = e && e.code ? e.code : "";
     throw err;
@@ -128,6 +137,7 @@ function routes() {
   const r = [{ path: "/", label: "Übersicht", view: viewHome }];
   if (isStaff()) r.push({ path: "/users", label: "Mitglieder", view: viewUsers });
   if (isAdmin()) r.push({ path: "/club", label: "Verein", view: viewClub });
+  if (isAdmin()) r.push({ path: "/system", label: "System", view: viewSystem });
   r.push({ path: "/profile", label: "Mein Konto", view: viewProfile });
   return r;
 }
@@ -243,6 +253,103 @@ async function viewClub(c) {
     ...field("Adresse", "address", "text", { maxlength: 300, value: s.address || "" }),
     out, h("button", { type: "submit" }, "Speichern"));
   c.replaceChildren(h("div", { class: "card" }, h("h2", {}, "Vereinsdaten"), form));
+}
+
+/* ---------- System: Updates und Module ---------- */
+async function watchJob(id, out) {
+  for (let i = 0; i < 180; i++) {
+    let j = null;
+    try { j = await api("GET", "system/updates/" + id); } catch (e) { j = null; }
+    if (j) {
+      const end = JOB_END.includes(j.state);
+      out.replaceChildren(msgBox((JOB_STATE[j.state] || j.state) + ": " + j.message, !end || j.state === "done"));
+      if (end) return j;
+    } else {
+      out.replaceChildren(msgBox("Server wird umgestellt, bitte warten ...", true));
+    }
+    await sleep(2000);
+  }
+  throw new Error("Zeitüberschreitung beim Warten auf das Update");
+}
+
+async function runUpload(form, path, out, question, after) {
+  if (!confirm(question)) return;
+  const btn = form.querySelector("button[type=submit]");
+  btn.disabled = true;
+  out.replaceChildren(msgBox("Upload läuft ...", true));
+  try {
+    const fd = new FormData(form);
+    const sig = fd.get("signature");
+    if (!sig || !sig.size) fd.delete("signature");
+    const job = await api("POST", path, fd);
+    const j = await watchJob(job.id, out);
+    if (after) await after(j);
+  } catch (err) {
+    out.replaceChildren(msgBox(err.message, false));
+  }
+  btn.disabled = false;
+}
+
+async function viewSystem(c) {
+  const info = await api("GET", "system/info");
+  const rows = [
+    ["Kern-Version", info.version], ["PHP", info.php_version], ["PostgreSQL", info.db_version],
+    ["Letztes Update", info.last_update_at ? new Date(info.last_update_at).toLocaleString("de-DE") : "–"],
+  ];
+  const versionCard = h("div", { class: "card" }, h("h2", {}, "Version"),
+    h("table", {}, h("tbody", {}, rows.map(([k, v]) => h("tr", {}, h("th", {}, k), h("td", {}, String(v)))))));
+
+  const coreOut = h("div", {});
+  const coreForm = h("form", { onsubmit: (e) => {
+    e.preventDefault();
+    runUpload(e.target, "system/updates", coreOut,
+      "Kern-Update jetzt einspielen? Währenddessen ist die Seite kurz im Wartungsmodus.",
+      async (j) => {
+        if (j.state !== "done") return;
+        coreOut.append(
+          h("button", { type: "button", onclick: () => location.reload() }, "Seite neu laden"), " ",
+          h("button", { type: "button", class: "secondary", onclick: async () => {
+            if (!confirm("Auf die vorherige Version zurücksetzen? Datenbank-Änderungen bleiben bestehen.")) return;
+            try {
+              await api("POST", "system/updates/" + j.id + "/rollback");
+              coreOut.replaceChildren(msgBox("Zurückgesetzt. Seite wird neu geladen.", true));
+              setTimeout(() => location.reload(), 1500);
+            } catch (err) { coreOut.replaceChildren(msgBox(err.message, false)); }
+          } }, "Zurücksetzen"));
+      });
+  } },
+    h("p", { class: "muted" }, "Paket (.zip) mit tools/make-release.php bauen und hier hochladen. Die Signatur (.sig) liegt daneben."),
+    ...field("Paket (.zip)", "core_pkg", "file", { name: "package", accept: ".zip", required: true }),
+    ...field("Signatur (.sig)", "core_sig", "file", { name: "signature", accept: ".sig" }),
+    coreOut, h("button", { type: "submit" }, "Update einspielen"));
+
+  const modOut = h("div", {});
+  const modAct = async (fn) => {
+    try { await fn(); await viewSystem(c); }
+    catch (err) { modOut.replaceChildren(msgBox(err.message, false)); }
+  };
+  const modRow = (m) => h("tr", {},
+    h("td", {}, m.key), h("td", {}, m.version), h("td", {}, m.depends.length ? m.depends.join(", ") : "–"),
+    h("td", {}, h("span", { class: "badge " + (m.enabled ? "active" : "disabled") }, m.enabled ? "Aktiv" : "Aus")),
+    h("td", { class: "actions" },
+      h("button", { class: "small secondary", onclick: () => modAct(() => api("PUT", "system/modules/" + m.key, { enabled: !m.enabled })) }, m.enabled ? "Ausschalten" : "Einschalten"),
+      h("button", { class: "small danger", onclick: () => confirm("Modul " + m.key + " entfernen? Die Daten des Moduls bleiben in der Datenbank erhalten.") && modAct(() => api("DELETE", "system/modules/" + m.key)) }, "Entfernen")));
+  const modForm = h("form", { onsubmit: (e) => {
+    e.preventDefault();
+    runUpload(e.target, "system/modules", modOut, "Modul jetzt installieren?", async (j) => { if (j.state === "done") await viewSystem(c); });
+  } },
+    ...field("Modul-Paket (.zip)", "mod_pkg", "file", { name: "package", accept: ".zip", required: true }),
+    ...field("Signatur (.sig)", "mod_sig", "file", { name: "signature", accept: ".sig" }),
+    h("button", { type: "submit" }, "Modul installieren"));
+  const modCard = h("div", { class: "card" }, h("h2", {}, "Module"),
+    info.modules.length
+      ? h("div", { class: "scroll" }, h("table", {},
+        h("thead", {}, h("tr", {}, ["Modul", "Version", "Benötigt", "Status", ""].map((x) => h("th", {}, x)))),
+        h("tbody", {}, info.modules.map(modRow))))
+      : h("p", { class: "muted" }, "Noch keine Module installiert."),
+    modOut, modForm);
+
+  c.replaceChildren(versionCard, h("div", { class: "card" }, h("h2", {}, "Kern-Update"), coreForm), modCard);
 }
 
 async function viewProfile(c) {

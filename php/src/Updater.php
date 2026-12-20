@@ -155,29 +155,37 @@ final class Updater
         return ($h !== false && flock($h, LOCK_EX | LOCK_NB)) ? $h : null;
     }
 
-    /** Nimmt Paket und Signatur aus dem Upload entgegen, prüft beides und legt einen Job an. */
+    /**
+     * Nimmt Paket und Signatur aus dem Upload entgegen, prüft beides und legt einen Job an.
+     * Testmodus: Mit UPDATE_REQUIRE_SIGNATURE=false in der .env entfällt die Signatur (nur für Tests, nie im Echtbetrieb).
+     */
     public function prepare(string $type, ?string $actor): array
     {
         $pkg = $_FILES['package'] ?? null;
         $sig = $_FILES['signature'] ?? null;
-        foreach ([$pkg, $sig] as $f) {
+        $needSig = Env::get('UPDATE_REQUIRE_SIGNATURE', 'true') !== 'false';
+        foreach ($needSig ? [$pkg, $sig] : [$pkg] as $f) {
             if (!is_array($f) || ($f['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK
                 || !is_uploaded_file((string)$f['tmp_name'])) {
-                throw new PackageException('Upload unvollständig: package und signature sind erforderlich');
+                throw new PackageException($needSig
+                    ? 'Upload unvollständig: package und signature sind erforderlich'
+                    : 'Upload unvollständig: package ist erforderlich');
             }
         }
-        if ($pkg['size'] > self::MAX_UPLOAD || $sig['size'] > 4096) {
+        if ($pkg['size'] > self::MAX_UPLOAD || ($needSig && $sig['size'] > 4096)) {
             throw new PackageException('Datei zu groß');
         }
         $id = $this->newId();
         $dir = $this->dir('shared/updates');
         $zip = $dir . '/' . $id . '.zip';
         $sigPath = $dir . '/' . $id . '.sig';
-        if (!move_uploaded_file($pkg['tmp_name'], $zip) || !move_uploaded_file($sig['tmp_name'], $sigPath)) {
+        if (!move_uploaded_file($pkg['tmp_name'], $zip) || ($needSig && !move_uploaded_file($sig['tmp_name'], $sigPath))) {
             throw new RuntimeException('Upload konnte nicht gespeichert werden');
         }
         try {
-            Packages::verifySignature($zip, $sigPath);
+            if ($needSig) {
+                Packages::verifySignature($zip, $sigPath);
+            }
             $m = Packages::manifest($zip);
             Packages::validateManifest($m, $type);
             if ($type === 'core') {
@@ -195,7 +203,7 @@ final class Updater
         } catch (Throwable $e) {
             @unlink($zip);
             @unlink($sigPath);
-            throw $e;
+            throw $e instanceof PackageException ? $e : new PackageException($e->getMessage());
         }
         $job = [
             'id' => $id,
@@ -203,7 +211,7 @@ final class Updater
             'module' => $type === 'module' ? $m['key'] : null,
             'target_version' => $m['version'],
             'state' => 'verified',
-            'message' => 'Signatur geprüft',
+            'message' => $needSig ? 'Signatur geprüft' : 'Ohne Signaturprüfung (Testmodus)',
             'started_at' => date('c'),
             'finished_at' => null,
             'actor' => $actor,
