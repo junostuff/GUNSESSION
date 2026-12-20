@@ -1,0 +1,11 @@
+credentials.txt
+.env
+*.env
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.zip
+local.properties
+*.jks
+*.keystore
