@@ -17,23 +17,35 @@ function h(tag, attrs, ...kids) {
   return el;
 }
 
-async function api(method, path, body) {
+let refreshing = null;
+function tryRefresh() {
+  if (!refreshing) {
+    refreshing = fetch("/api/v1/auth/refresh", {
+      method: "POST", credentials: "same-origin",
+      headers: { "X-SB-CSRF": "1", "Content-Type": "application/json" }, body: "{}",
+    }).then((r) => r.ok).catch(() => false).finally(() => { refreshing = null; });
+  }
+  return refreshing;
+}
+
+async function api(method, path, body, retry = true) {
   const opt = { method, credentials: "same-origin", headers: { "X-SB-CSRF": "1" } };
   if (body !== undefined) {
     opt.headers["Content-Type"] = "application/json";
     opt.body = JSON.stringify(body);
   }
   const res = await fetch("/api/v1/" + path, opt);
+  if (res.status === 401 && retry && !path.startsWith("auth/login") && !path.startsWith("auth/refresh")
+      && !path.startsWith("auth/logout") && await tryRefresh()) {
+    return api(method, path, body, false);
+  }
   let data = null;
   try { data = await res.json(); } catch (e) { /* leer */ }
   if (!res.ok) {
-    const d = data && data.detail;
-    let msg = "Fehler " + res.status;
-    if (typeof d === "string") msg = d;
-    else if (Array.isArray(d)) msg = "Eingabe ungültig: " + d.map((x) => x.loc.slice(1).join(".")).join(", ");
-    const err = new Error(msg);
+    const e = data && data.error;
+    const err = new Error(e && e.message ? e.message : "Fehler " + res.status);
     err.status = res.status;
-    err.code = typeof d === "string" ? d : "";
+    err.code = e && e.code ? e.code : "";
     throw err;
   }
   return data;
@@ -81,7 +93,9 @@ async function onLogin(e) {
   const btn = e.target.querySelector("button[type=submit]");
   btn.disabled = true;
   try {
-    state.user = await api("POST", "auth/login", { email: f.get("email"), password: f.get("password"), totp: f.get("totp") || null });
+    const r = await api("POST", "auth/login", {
+      email: f.get("email"), password: f.get("password"), totp: f.get("totp") || null, client_type: "web" });
+    state.user = r.user;
     auth.msg = null; auth.totp = false;
     location.hash = "#/";
     render();
@@ -154,7 +168,7 @@ async function viewHome(c) {
     h("p", {}, "Du bist angemeldet als ", h("strong", {}, ROLE[state.user.role]), "."));
   c.replaceChildren(head);
   if (isStaff()) {
-    const pend = await api("GET", "auth/users?status=pending");
+    const pend = await api("GET", "users?status=pending");
     if (pend.length) c.append(h("div", { class: "card" }, h("h2", {}, "Offene Registrierungen"),
       h("p", {}, pend.length + (pend.length === 1 ? " Konto wartet" : " Konten warten") + " auf Freigabe. "),
       h("a", { href: "#/users" }, "Jetzt prüfen")));
@@ -172,13 +186,13 @@ async function viewUsers(c) {
     const p = new URLSearchParams();
     if (q.value.trim()) p.set("q", q.value.trim());
     if (st.value) p.set("status", st.value);
-    const rows = await api("GET", "auth/users?" + p);
+    const rows = await api("GET", "users?" + p);
     body.replaceChildren(...rows.map(row));
     info.replaceChildren(h("p", { class: "muted" }, rows.length + " Einträge"));
   }
   async function act(u, action, text) {
     if (text && !confirm(text)) return;
-    try { await api("POST", "auth/users/" + u.id + "/" + action); await load(); }
+    try { await api("POST", "users/" + u.id + "/" + action); await load(); }
     catch (err) { info.replaceChildren(msgBox(err.message, false)); }
   }
   function row(u) {
@@ -193,7 +207,7 @@ async function viewUsers(c) {
     let roleCell = ROLE[u.role];
     if (isAdmin() && !self) {
       roleCell = h("select", { onchange: async (e) => {
-        try { await api("PUT", "auth/users/" + u.id + "/role", { role: e.target.value }); await load(); }
+        try { await api("PUT", "users/" + u.id + "/role", { role: e.target.value }); await load(); }
         catch (err) { info.replaceChildren(msgBox(err.message, false)); await load(); }
       } }, ...Object.entries(ROLE).map(([k, v]) => h("option", Object.assign({ value: k }, k === u.role ? { selected: true } : {}), v)));
     }

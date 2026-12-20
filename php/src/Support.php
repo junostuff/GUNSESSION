@@ -103,57 +103,6 @@ final class Http
     }
 }
 
-final class Auth
-{
-    private static function b64d(string $s): string
-    {
-        $r = base64_decode(strtr($s, '-_', '+/') . str_repeat('=', (4 - strlen($s) % 4) % 4), true);
-        return $r === false ? '' : $r;
-    }
-
-    /**
-     * Prüft das Session-Cookie (JWT HS256, gleiche Signatur wie die bestehende API) und verlangt die Rolle admin.
-     * @return array{id:string,email:string,role:string,status:string}
-     */
-    public static function admin(): array
-    {
-        if (!in_array($_SERVER['REQUEST_METHOD'] ?? 'GET', ['GET', 'HEAD'], true)
-            && ($_SERVER['HTTP_X_SB_CSRF'] ?? '') !== '1') {
-            Http::error(403, 'csrf', 'Anfrage abgelehnt (CSRF-Schutz)');
-        }
-        $secret = (string)Env::get('APP_SECRET', '');
-        if ($secret === '') {
-            Http::error(500, 'internal_error', 'Server nicht konfiguriert');
-        }
-        $p = explode('.', (string)($_COOKIE['sb_session'] ?? ''));
-        if (count($p) !== 3) {
-            Http::error(401, 'unauthorized', 'Nicht angemeldet');
-        }
-        $calc = hash_hmac('sha256', $p[0] . '.' . $p[1], $secret, true);
-        if (!hash_equals($calc, self::b64d($p[2]))) {
-            Http::error(401, 'unauthorized', 'Sitzung ungültig');
-        }
-        $h = json_decode(self::b64d($p[0]), true);
-        $pl = json_decode(self::b64d($p[1]), true);
-        if (!is_array($h) || ($h['alg'] ?? '') !== 'HS256' || !is_array($pl)
-            || (int)($pl['exp'] ?? 0) < time()
-            || !preg_match('/^[0-9a-f-]{36}$/', (string)($pl['sub'] ?? ''))) {
-            Http::error(401, 'unauthorized', 'Sitzung abgelaufen');
-        }
-        $st = Db::pdo()->prepare('SELECT id::text AS id, email, role::text AS role, status::text AS status '
-            . 'FROM users WHERE id = CAST(:id AS uuid)');
-        $st->execute([':id' => $pl['sub']]);
-        $u = $st->fetch();
-        if (!$u || $u['status'] !== 'active') {
-            Http::error(401, 'unauthorized', 'Nicht angemeldet');
-        }
-        if ($u['role'] !== 'admin') {
-            Http::error(403, 'forbidden', 'Keine Berechtigung');
-        }
-        return $u;
-    }
-}
-
 final class Audit
 {
     public static function log(?string $actor, string $action, string $entity, ?string $entityId = null, array $details = []): void
