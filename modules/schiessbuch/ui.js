@@ -9,12 +9,136 @@
   let editing = null;
   let standSession = null;
   let showPast = false;
+  let catalogAssoc = null;
 
   const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   const fmtDate = (s) => s.split("-").reverse().join(".");
   const badge = (st) => h("span", { class: "badge " + (st === "confirmed" ? "active" : st === "rejected" ? "disabled" : "pending") }, ST[st]);
   const select = (name, id, options, value) => h("select", { name, id },
     options.map(([v, t]) => h("option", Object.assign({ value: v }, v === value ? { selected: true } : {}), t)));
+
+  /* ---------- Verband und Disziplin ---------- */
+  const cache = { assocs: null, disc: new Map() };
+  const loadAssocs = async () => {
+    if (!cache.assocs) cache.assocs = await api("GET", BASE + "associations");
+    return cache.assocs;
+  };
+  const loadDisc = async (assoc, kind) => {
+    const k = assoc + "|" + kind;
+    if (!cache.disc.has(k)) cache.disc.set(k, await api("GET", BASE + "disciplines?association=" + encodeURIComponent(assoc) + "&kind=" + kind));
+    return cache.disc.get(k);
+  };
+  const shorten = (s) => (s.length > 70 ? s.slice(0, 67) + "…" : s);
+
+  /* ctx: weapon() liefert {id, kind, label, caliber}, range() den Schießstand, initial den gespeicherten Disziplin-Text. */
+  function disciplinePicker(ctx) {
+    const uid = Math.random().toString(36).slice(2, 7);
+    const hidden = h("input", { type: "hidden", name: "discipline" });
+    const assocSel = h("select", { id: "d_assoc_" + uid });
+    const discSel = h("select", { id: "d_disc_" + uid });
+    const free = h("input", { type: "text", id: "d_free_" + uid, maxlength: 120, placeholder: "Disziplin eintragen" });
+    const chips = h("div", {});
+    let assocs = [];
+    let touched = false;
+    let seq = 0;
+
+    const sync = () => {
+      const noAssoc = assocSel.value === "";
+      const isFree = noAssoc || discSel.value === "__free";
+      discSel.hidden = noAssoc;
+      discSel.required = !noAssoc;
+      free.hidden = !isFree;
+      free.required = isFree;
+      if (isFree) hidden.value = free.value.trim();
+      else {
+        const o = discSel.selectedOptions[0];
+        hidden.value = o && o.dataset.text ? o.dataset.text : "";
+      }
+    };
+
+    const fillDisc = async (wanted) => {
+      if (assocSel.value === "") { sync(); return; }
+      const mySeq = ++seq;
+      const list = await loadDisc(assocSel.value, ctx.weapon().kind || "kurz");
+      if (mySeq !== seq) return;
+      const prev = wanted || discSel.value;
+      const groups = new Map();
+      for (const d of list) {
+        if (!groups.has(d.grp)) groups.set(d.grp, []);
+        groups.get(d.grp).push(d);
+      }
+      const key = assocSel.value.toUpperCase();
+      const opts = [h("option", { value: "" }, "Bitte wählen …")];
+      for (const [g, items] of groups) {
+        opts.push(h("optgroup", { label: g }, items.map((d) => h("option",
+          { value: d.code, "data-text": (key + " " + d.code + " · " + g + " · " + d.name).slice(0, 120) }, d.code + " " + d.name))));
+      }
+      opts.push(h("option", { value: "__free" }, "Eigene Eingabe …"));
+      discSel.replaceChildren(...opts);
+      discSel.value = prev;
+      if (discSel.selectedIndex < 0) discSel.value = "";
+      sync();
+    };
+
+    const apply = async (text) => {
+      const m = /^([A-Z][A-Z0-9_]*) (\S+) · /.exec(text);
+      if (m && assocs.some((a) => a.key === m[1].toLowerCase())) {
+        assocSel.value = m[1].toLowerCase();
+        await fillDisc(m[2]);
+        if (discSel.value === m[2]) return;
+      }
+      assocSel.value = "";
+      free.value = text;
+      sync();
+    };
+
+    const refreshSuggest = async () => {
+      const w = ctx.weapon();
+      if (!w.kind) return;
+      const p = new URLSearchParams({ weapon_kind: w.kind, range: ctx.range() || "" });
+      if (w.id) p.set("weapon_id", w.id);
+      else { p.set("weapon_label", w.label || ""); p.set("caliber", w.caliber || ""); }
+      let list = [];
+      try { list = await api("GET", BASE + "disciplines/suggest?" + p); } catch (e) { list = []; }
+      chips.replaceChildren(
+        list.length ? h("span", { class: "muted" }, "Vorschläge: ") : null,
+        ...list.map((s) => h("button", { type: "button", class: "small secondary",
+          title: s.reason + ", " + s.n + "×, zuletzt " + fmtDate(s.last_used),
+          onclick: () => { touched = true; apply(s.discipline); } }, shorten(s.discipline))));
+      if (!touched && list.length && !hidden.value) await apply(list[0].discipline);
+    };
+
+    const refresh = async () => { await fillDisc(); await refreshSuggest(); };
+
+    assocSel.addEventListener("change", () => { touched = true; fillDisc(); });
+    discSel.addEventListener("change", () => { touched = true; sync(); });
+    free.addEventListener("input", () => { touched = true; sync(); });
+
+    (async () => {
+      try { assocs = await loadAssocs(); } catch (e) { assocs = []; }
+      assocSel.replaceChildren(...assocs.map((a) => h("option", { value: a.key }, a.name)), h("option", { value: "" }, "Anderer Verband / frei"));
+      if (ctx.initial) { touched = true; await apply(ctx.initial); }
+      else assocSel.value = assocs.length ? assocs[0].key : "";
+      await refresh();
+    })();
+
+    const el = h("div", {},
+      h("label", { for: assocSel.id }, "Verband"), assocSel,
+      h("label", { for: discSel.id }, "Disziplin"), discSel, free, chips, hidden);
+    sync();
+    return { el, refresh };
+  }
+
+  const weaponOf = (weapons, wSel, other) => () => {
+    const w = weapons.find((x) => x.id === wSel.value);
+    if (w) return { id: w.id, kind: w.kind, label: w.label, caliber: w.caliber };
+    const q = (id) => other.querySelector("#" + id);
+    return { id: null, kind: q("w_kind").value, label: q("w_label").value.trim(), caliber: q("w_cal").value.trim() };
+  };
+  const watchWeapon = (wSel, other, picker) => {
+    wSel.addEventListener("change", () => picker.refresh());
+    for (const id of ["w_kind", "w_label", "w_cal"]) other.querySelector("#" + id).addEventListener("change", () => picker.refresh());
+  };
 
   async function viewBook(c) {
     const [weapons, sum, entries] = await Promise.all([
@@ -32,6 +156,13 @@
     const sync = () => { other.hidden = wSel.value !== ""; };
     wSel.addEventListener("change", sync);
     sync();
+
+    const picker = disciplinePicker({
+      weapon: weaponOf(weapons, wSel, other),
+      range: () => (form.elements.range_name ? form.elements.range_name.value : ""),
+      initial: e ? e.discipline : "",
+    });
+    watchWeapon(wSel, other, picker);
 
     const form = h("form", { onsubmit: async (ev) => {
       ev.preventDefault();
@@ -55,15 +186,16 @@
       ...field("Bis (optional)", "time_to", "time", { value: (e && e.time_to) || "" }),
       h("label", { for: "activity" }, "Art"),
       select("activity", "activity", Object.entries(ACT), e ? e.activity : "training"),
-      ...field("Disziplin (z. B. 2.40 Sportpistole)", "discipline", "text", { required: true, maxlength: 120, value: e ? e.discipline : "" }),
+      ...field("Schießstand", "range_name", "text", { required: true, maxlength: 120, value: e ? e.range_name : SB.state.club.club_name }),
       h("label", { for: "weapon_id" }, "Waffe"), wSel, other,
+      picker.el,
       ...field("Schusszahl", "shots", "number", { required: true, min: 0, max: 10000, value: e ? e.shots : "" }),
       ...field("Ergebnis (optional)", "score", "number", { min: 0, value: e && e.score != null ? e.score : "" }),
-      ...field("Schießstand", "range_name", "text", { required: true, maxlength: 120, value: e ? e.range_name : SB.state.club.club_name }),
       ...field("Notiz (optional)", "note", "text", { maxlength: 500, value: (e && e.note) || "" }),
       out,
       h("button", { type: "submit" }, e ? "Änderung speichern" : "Eintrag speichern"),
       e ? h("button", { type: "button", class: "secondary", onclick: async () => { editing = null; await viewBook(c); } }, "Abbrechen") : null);
+    form.elements.range_name.addEventListener("change", () => picker.refresh());
 
     const sumCard = h("div", { class: "card" }, h("h2", {}, "Übersicht der letzten 12 Monate"),
       h("p", {}, h("strong", {}, String(sum.total_12m)), " bestätigte Einträge. ",
@@ -171,10 +303,16 @@
     const sync = () => { other.hidden = wSel.value !== ""; };
     wSel.addEventListener("change", sync);
     sync();
-    return [h("label", { for: "weapon_id" }, "Waffe"), wSel, other];
+    const nodes = [h("label", { for: "weapon_id" }, "Waffe"), wSel, other];
+    nodes.wSel = wSel;
+    nodes.other = other;
+    return nodes;
   }
 
   function checkinForm(s, weapons, done, fail) {
+    const wi = weaponInputs(weapons);
+    const picker = disciplinePicker({ weapon: weaponOf(weapons, wi.wSel, wi.other), range: () => s.range_name, initial: "" });
+    watchWeapon(wi.wSel, wi.other, picker);
     const form = h("form", { onsubmit: async (ev) => {
       ev.preventDefault();
       const f = new FormData(form);
@@ -189,8 +327,8 @@
     } },
       h("label", { for: "activity" }, "Art"),
       select("activity", "activity", Object.entries(ACT), "training"),
-      ...field("Disziplin (z. B. 2.40 Sportpistole)", "discipline", "text", { required: true, maxlength: 120 }),
-      ...weaponInputs(weapons),
+      ...wi,
+      picker.el,
       ...field("Schusszahl", "shots", "number", { required: true, min: 0, max: 10000 }),
       ...field("Ergebnis (optional)", "score", "number", { min: 0 }),
       ...field("Notiz (optional)", "note", "text", { maxlength: 500 }),
@@ -289,6 +427,54 @@
         h("tbody", {}, trs))) : h("p", { class: "muted" }, "Noch niemand eingecheckt.")));
   }
 
+  /* ---------- Disziplinkatalog (nur Betreiber) ---------- */
+  async function viewCatalog(c) {
+    cache.assocs = null;
+    cache.disc.clear();
+    const assocs = await api("GET", BASE + "associations");
+    const key = assocs.some((a) => a.key === catalogAssoc) ? catalogAssoc : (assocs[0] ? assocs[0].key : "");
+    catalogAssoc = key;
+    const out = h("div", {});
+    const act = async (fn) => {
+      try { await fn(); await viewCatalog(c); }
+      catch (err) { out.replaceChildren(msgBox(err.message, false)); }
+    };
+    const list = key ? await api("GET", BASE + "disciplines?association=" + encodeURIComponent(key) + "&all=1") : [];
+    const sel = h("select", { onchange: (e) => { catalogAssoc = e.target.value; viewCatalog(c); } },
+      assocs.map((a) => h("option", Object.assign({ value: a.key }, a.key === key ? { selected: true } : {}), a.name)));
+    const rows = list.map((d) => h("tr", {},
+      h("td", {}, d.code), h("td", {}, d.grp), h("td", {}, KIND[d.kind]), h("td", {}, d.name),
+      h("td", {}, h("span", { class: "badge " + (d.active ? "active" : "disabled") }, d.active ? "Aktiv" : "Aus")),
+      h("td", { class: "actions" }, h("button", { class: "small secondary",
+        onclick: () => act(() => api("PUT", BASE + "disciplines/" + d.id, { active: !d.active })) }, d.active ? "Ausblenden" : "Einblenden"))));
+    const addForm = h("form", { onsubmit: (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      act(() => api("POST", BASE + "disciplines", { association: key, code: f.get("code"), grp: f.get("grp"), kind: f.get("kind"), name: f.get("name") }));
+    } },
+      ...field("Kennziffer", "n_code", "text", { name: "code", required: true, maxlength: 12 }),
+      ...field("Gruppe (z. B. 25 m Präzision)", "n_grp", "text", { name: "grp", required: true, maxlength: 60 }),
+      h("label", { for: "n_kind" }, "Waffenart"), select("kind", "n_kind", [["kurz", "Kurzwaffe"], ["lang", "Langwaffe"]], "kurz"),
+      ...field("Bezeichnung", "n_name", "text", { name: "name", required: true, maxlength: 100 }),
+      h("button", { type: "submit" }, "Disziplin hinzufügen"));
+    const assocForm = h("form", { onsubmit: (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      act(async () => { await api("POST", BASE + "associations", { key: f.get("key"), name: f.get("name") }); catalogAssoc = f.get("key"); });
+    } },
+      ...field("Kürzel (z. B. dsb)", "a_key", "text", { name: "key", required: true, maxlength: 20, pattern: "[a-z][a-z0-9_]{1,19}" }),
+      ...field("Name des Verbands", "a_name", "text", { name: "name", required: true, maxlength: 120 }),
+      h("button", { type: "submit" }, "Verband anlegen"));
+    c.replaceChildren(
+      h("div", { class: "card" }, h("h2", {}, "Disziplinkatalog"), out, h("div", { class: "toolbar" }, sel),
+        h("p", { class: "muted" }, list.length + " Disziplinen. Ausgeblendete erscheinen nicht in der Auswahl; bestehende Einträge bleiben unverändert."),
+        list.length ? h("div", { class: "scroll" }, h("table", {},
+          h("thead", {}, h("tr", {}, ["Nr.", "Gruppe", "Art", "Bezeichnung", "Status", ""].map((x) => h("th", {}, x)))),
+          h("tbody", {}, rows))) : null),
+      key ? h("div", { class: "card" }, h("h2", {}, "Eigene Disziplin zu diesem Verband"), addForm) : null,
+      h("div", { class: "card" }, h("h2", {}, "Neuer Verband"), assocForm));
+  }
+
   /* ---------- CSV-Import (nur Betreiber) ---------- */
   async function viewImport(c) {
     const staff = SB.isStaff();
@@ -382,5 +568,6 @@
   SB.register({ path: "/book", label: "Schießbuch", role: "user", view: viewBook });
   SB.register({ path: "/weapons", label: "Waffen", role: "user", view: viewWeapons });
   SB.register({ path: "/import", label: "CSV-Import", role: "admin", view: viewImport });
+  SB.register({ path: "/disciplines", label: "Disziplinen", role: "admin", view: viewCatalog });
   SB.register({ path: "/confirm", label: "Bestätigen", role: "staff", view: viewConfirm });
 })();
