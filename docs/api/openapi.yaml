@@ -1,0 +1,377 @@
+openapi: 3.0.3
+info:
+  title: Schießbuch API
+  version: 0.3.0
+  description: |
+    Gemeinsame API für Weboberfläche und Android-App.
+    Web: HttpOnly-Cookies. App: Bearer-Token. Alle schreibenden Anfragen ohne Bearer-Token brauchen den Header X-SB-CSRF: 1.
+    Fehler haben die Form {"error": {"code": "...", "message": "..."}}.
+servers:
+  - url: /api/v1
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+    cookie:
+      type: apiKey
+      in: cookie
+      name: sb_access
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: {type: string}
+            message: {type: string}
+    User:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        email: {type: string}
+        first_name: {type: string}
+        last_name: {type: string}
+        member_no: {type: string, nullable: true}
+        role: {type: string, enum: [shooter, range_officer, admin]}
+        status: {type: string, enum: [pending, active, disabled]}
+    Tokens:
+      type: object
+      properties:
+        access_token: {type: string}
+        refresh_token: {type: string}
+        expires_in: {type: integer}
+    Job:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        kind: {type: string, enum: [core, module, rollback]}
+        target_version: {type: string}
+        state: {type: string, enum: [verified, backup, applying, migrating, health_check, done, failed, rolled_back]}
+        message: {type: string}
+        started_at: {type: string, format: date-time}
+        finished_at: {type: string, format: date-time, nullable: true}
+    Module:
+      type: object
+      properties:
+        key: {type: string}
+        version: {type: string}
+        enabled: {type: boolean}
+        depends:
+          type: array
+          items: {type: string}
+  responses:
+    NoContent:
+      description: Erfolgreich, kein Inhalt
+    Err:
+      description: Fehler
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+security:
+  - bearer: []
+  - cookie: []
+paths:
+  /health:
+    get:
+      summary: Funktionsprüfung
+      security: []
+      responses:
+        '200': {description: OK}
+  /auth/login:
+    post:
+      summary: Anmelden
+      description: client_type web setzt Cookies, app liefert Tokens im Body. 401 mit Code totp_required, wenn ein Code nötig ist.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: {type: string}
+                password: {type: string}
+                totp: {type: string}
+                client_type: {type: string, enum: [web, app]}
+                device_name: {type: string}
+      responses:
+        '200':
+          description: Angemeldet
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: {$ref: '#/components/schemas/User'}
+                  tokens:
+                    nullable: true
+                    allOf:
+                      - $ref: '#/components/schemas/Tokens'
+        '401': {$ref: '#/components/responses/Err'}
+        '403': {$ref: '#/components/responses/Err'}
+        '429': {$ref: '#/components/responses/Err'}
+  /auth/refresh:
+    post:
+      summary: Token erneuern (Rotation)
+      description: Web liest das Refresh-Cookie, die App sendet refresh_token im Body. Ein bereits benutztes Token sperrt das Gerät.
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refresh_token: {type: string}
+      responses:
+        '200':
+          description: Neue Tokens (App) oder neue Cookies (Web)
+        '401': {$ref: '#/components/responses/Err'}
+  /auth/logout:
+    post:
+      summary: Abmelden und Gerät sperren
+      security: []
+      responses:
+        '204': {$ref: '#/components/responses/NoContent'}
+  /auth/register:
+    post:
+      summary: Registrieren (Konto wartet auf Freigabe)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, first_name, last_name]
+              properties:
+                email: {type: string}
+                password: {type: string, minLength: 12}
+                first_name: {type: string}
+                last_name: {type: string}
+                member_no: {type: string}
+      responses:
+        '201': {description: Eingegangen}
+        '409': {$ref: '#/components/responses/Err'}
+        '422': {$ref: '#/components/responses/Err'}
+  /auth/me:
+    get:
+      summary: Eigenes Konto
+      responses:
+        '200':
+          description: Benutzer
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/User'}
+  /auth/me/password:
+    post:
+      summary: Passwort ändern (beendet alle anderen Geräte)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current, new]
+              properties:
+                current: {type: string}
+                new: {type: string, minLength: 12}
+      responses:
+        '204': {$ref: '#/components/responses/NoContent'}
+        '400': {$ref: '#/components/responses/Err'}
+  /auth/devices:
+    get:
+      summary: Eigene Geräte
+      responses:
+        '200':
+          description: Liste
+  /auth/devices/{id}:
+    delete:
+      summary: Gerät abmelden
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '204': {$ref: '#/components/responses/NoContent'}
+        '404': {$ref: '#/components/responses/Err'}
+  /users:
+    get:
+      summary: Mitglieder (Beauftragte und Betreiber)
+      parameters:
+        - {name: q, in: query, schema: {type: string}}
+        - {name: status, in: query, schema: {type: string, enum: [pending, active, disabled]}}
+      responses:
+        '200':
+          description: Liste
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/User'}
+  /users/{id}/approve:
+    post:
+      summary: Registrierung freigeben
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '204': {$ref: '#/components/responses/NoContent'}
+        '409': {$ref: '#/components/responses/Err'}
+  /users/{id}/disable:
+    post:
+      summary: Konto sperren (beendet alle Sitzungen)
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '204': {$ref: '#/components/responses/NoContent'}
+  /users/{id}/enable:
+    post:
+      summary: Konto entsperren
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '204': {$ref: '#/components/responses/NoContent'}
+  /users/{id}/role:
+    put:
+      summary: Rolle ändern (nur Betreiber)
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: {type: string, enum: [shooter, range_officer, admin]}
+      responses:
+        '204': {$ref: '#/components/responses/NoContent'}
+  /club/public:
+    get:
+      summary: Öffentliche Vereinsdaten
+      security: []
+      responses:
+        '200': {description: OK}
+  /club/settings:
+    get:
+      summary: Vereinseinstellungen (Beauftragte und Betreiber)
+      responses:
+        '200': {description: OK}
+    put:
+      summary: Vereinseinstellungen ändern (nur Betreiber)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [club_name]
+              properties:
+                club_name: {type: string}
+                address: {type: string, nullable: true}
+                checkin_dedupe_minutes: {type: integer, minimum: 0, maximum: 1440}
+                auto_confirm: {type: boolean}
+      responses:
+        '204': {$ref: '#/components/responses/NoContent'}
+  /system/info:
+    get:
+      summary: Version und Module (nur Betreiber)
+      responses:
+        '200': {description: OK}
+  /system/updates:
+    post:
+      summary: Kern-Update hochladen und einspielen (nur Betreiber)
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [package]
+              properties:
+                package: {type: string, format: binary}
+                signature: {type: string, format: binary}
+      responses:
+        '202':
+          description: Angenommen, läuft im Hintergrund
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Job'}
+        '422': {$ref: '#/components/responses/Err'}
+  /system/updates/{id}:
+    get:
+      summary: Stand eines Updates
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Job
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Job'}
+  /system/updates/{id}/rollback:
+    post:
+      summary: Auf die vorherige Version zurücksetzen
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '202': {description: Zurückgesetzt}
+        '409': {$ref: '#/components/responses/Err'}
+  /system/modules:
+    get:
+      summary: Installierte Module
+      responses:
+        '200':
+          description: Liste
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Module'}
+    post:
+      summary: Modul-Paket hochladen und installieren
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [package]
+              properties:
+                package: {type: string, format: binary}
+                signature: {type: string, format: binary}
+      responses:
+        '202':
+          description: Angenommen
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Job'}
+  /system/modules/{key}:
+    put:
+      summary: Modul ein- oder ausschalten
+      parameters:
+        - {name: key, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: {type: boolean}
+      responses:
+        '200':
+          description: Modul
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Module'}
+        '409': {$ref: '#/components/responses/Err'}
+    delete:
+      summary: Modul entfernen (Daten bleiben erhalten)
+      parameters:
+        - {name: key, in: path, required: true, schema: {type: string}}
+      responses:
+        '204': {$ref: '#/components/responses/NoContent'}
+        '409': {$ref: '#/components/responses/Err'}
