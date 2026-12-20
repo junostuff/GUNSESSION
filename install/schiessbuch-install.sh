@@ -9,20 +9,44 @@ source /root/.provision.env
 cd /tmp
 BASE=/var/www/schiessbuch
 
+# --- Hilfsfunktionen: Wiederholungen bei Netzwerkfehlern, DNS abwarten ---
+retry() {
+  local n
+  for n in 1 2 3 4 5; do
+    "$@" && return 0
+    echo "Fehlgeschlagen (Versuch ${n}/5): $* - warte 10 s ..."
+    sleep 10
+  done
+  return 1
+}
+APT=(apt-get -o Acquire::Retries=5 -y)
+
+echo "Warte auf DNS ..."
+dns_ok=0
+for _ in {1..30}; do
+  if getent hosts deb.debian.org >/dev/null 2>&1; then dns_ok=1; break; fi
+  sleep 2
+done
+if [[ $dns_ok -ne 1 ]]; then
+  echo "FEHLER: DNS im Container funktioniert nicht. Mit SB_DNS_SERVER=<IP> einen erreichbaren DNS-Server setzen."
+  exit 1
+fi
+
 # --- Root-Passwort & Zeitzone ---
 echo "root:${ROOT_PW}" | chpasswd
 ln -sf "/usr/share/zoneinfo/${TZ_NAME}" /etc/localtime
 echo "${TZ_NAME}" > /etc/timezone
 
 # --- Pakete (Locale VOR PostgreSQL, sonst SQL_ASCII-Cluster) ---
-apt-get update
-apt-get -y upgrade
-apt-get -y install locales
+retry "${APT[@]}" update
+retry "${APT[@]}" upgrade
+retry "${APT[@]}" install --no-install-recommends locales
 sed -i 's/^# *\(de_DE.UTF-8 UTF-8\)/\1/; s/^# *\(en_US.UTF-8 UTF-8\)/\1/' /etc/locale.gen
 locale-gen
 update-locale LANG=de_DE.UTF-8 LC_ALL=de_DE.UTF-8
 export LANG=de_DE.UTF-8 LC_ALL=de_DE.UTF-8
-apt-get -y install nginx postgresql postgresql-contrib python3 python3-venv python3-pip \
+retry "${APT[@]}" install --no-install-recommends \
+  nginx postgresql postgresql-contrib python3 python3-venv \
   openssl unzip curl ca-certificates ufw
 
 # --- PostgreSQL ---
@@ -40,7 +64,7 @@ id schiessbuch &>/dev/null || useradd --system --home-dir "$BASE" --shell /usr/s
 # --- Code aus GitHub holen ---
 TMP="$(mktemp -d)"; mkdir "$TMP/src"
 AUTH=(); [[ -n "${GH_TOKEN:-}" ]] && AUTH=(-H "Authorization: Bearer ${GH_TOKEN}")
-curl -fsSL "${AUTH[@]}" -H "Accept: application/vnd.github+json" \
+curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors "${AUTH[@]}" -H "Accept: application/vnd.github+json" \
   "https://api.github.com/repos/${GH_REPO}/tarball/${GH_BRANCH}" -o "$TMP/repo.tgz" \
   || { echo "FEHLER: Download von GitHub fehlgeschlagen (Repo/Branch/Token prüfen)"; exit 1; }
 tar xzf "$TMP/repo.tgz" -C "$TMP/src" --strip-components=1
@@ -67,8 +91,8 @@ rm -rf "$TMP"
 
 # --- Python-venv ---
 python3 -m venv "$BASE/shared/venv"
-"$BASE/shared/venv/bin/pip" install --no-cache-dir -q --upgrade pip
-"$BASE/shared/venv/bin/pip" install --no-cache-dir -q -r "$REL/backend/requirements.txt"
+retry "$BASE/shared/venv/bin/pip" install --no-cache-dir -q --retries 5 --upgrade pip
+retry "$BASE/shared/venv/bin/pip" install --no-cache-dir -q --retries 5 -r "$REL/backend/requirements.txt"
 
 ln -sfn "$REL" "$BASE/current"
 chmod -R a+rX "$BASE/releases"
