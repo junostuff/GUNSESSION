@@ -450,10 +450,11 @@
     const out = h("div", {});
     const tok = sessionStorage.getItem("sb_lane");
     sessionStorage.removeItem("sb_lane");
-    const [ranges, mine, live] = await Promise.all([
+    const [ranges, mine, live, link] = await Promise.all([
       api("GET", BASE + "ranges" + (admin ? "?tags=1" : "")),
       api("GET", BASE + "occupancy/mine"),
       staff ? api("GET", BASE + "occupancy/live") : Promise.resolve([]),
+      admin ? api("GET", BASE + "display-link") : Promise.resolve(null),
     ]);
     let scanned = null;
     if (tok) {
@@ -489,8 +490,9 @@
       const here = mine.open && mine.open.lane_id === scanned.lane.id;
       parts.push(h("div", { class: "card" }, h("h2", {}, "Bahn " + scanned.lane.label + " – " + scanned.lane.range_name),
         here ? h("button", { onclick: () => checkout(mine.open) }, "Abmelden und Eintrag anlegen")
-          : scanned.occupied ? h("p", { class: "muted" }, "Diese Bahn ist gerade belegt.")
-            : h("button", { onclick: () => checkin(scanned.lane) }, "Hier anmelden")));
+          : scanned.blocked ? h("p", { class: "muted" }, "Diese Bahn ist gesperrt.")
+            : scanned.occupied ? h("p", { class: "muted" }, "Diese Bahn ist gerade belegt.")
+              : h("button", { onclick: () => checkin(scanned.lane) }, "Hier anmelden")));
     }
     if (mine.open) {
       parts.push(h("div", { class: "card" }, h("h2", {}, "Mein Platz"),
@@ -513,12 +515,17 @@
 
     for (const r of ranges) {
       const rows = r.lanes.map((l) => {
-        const status = l.mine ? h("span", { class: "badge active" }, "Du")
-          : l.occupied ? h("span", { class: "badge pending" }, staff && l.occupant ? l.occupant : "Belegt")
-            : h("span", { class: "muted" }, l.active ? "Frei" : "Ausgeblendet");
+        const status = l.blocked ? h("span", { class: "badge disabled" }, "Gesperrt")
+          : l.mine ? h("span", { class: "badge active" }, "Du")
+            : l.occupied ? h("span", { class: "badge pending" }, staff && l.occupant ? l.occupant : "Belegt")
+              : h("span", { class: "muted" }, l.active ? "Frei" : "Ausgeblendet");
         const btns = [];
         if (l.active && l.mine) btns.push(h("button", { class: "small", onclick: () => checkout(mine.open) }, "Abmelden"));
-        else if (l.active && !l.occupied) btns.push(h("button", { class: "small", onclick: () => checkin(l) }, "Anmelden"));
+        else if (l.active && !l.occupied && !l.blocked) btns.push(h("button", { class: "small", onclick: () => checkin(l) }, "Anmelden"));
+        if (staff && l.active) {
+          btns.push(h("button", { class: "small secondary",
+            onclick: () => act(() => api("PUT", BASE + "lanes/" + l.id + "/block", { blocked: !l.blocked })) }, l.blocked ? "Freigeben" : "Sperren"));
+        }
         if (admin) {
           btns.push(h("button", { class: "small secondary", onclick: () => writeTag(r, l) }, "Tag beschreiben"));
           btns.push(h("button", { class: "small secondary", onclick: () => {
@@ -544,6 +551,12 @@
     }
     if (!ranges.length) parts.push(h("div", { class: "card" }, h("p", { class: "muted" }, "Es sind noch keine Stände angelegt.")));
     if (admin) {
+      const url = link && link.token ? location.origin + "/api/v1/" + BASE + "display/" + link.token + "/page" : null;
+      parts.push(h("div", { class: "card" }, h("h2", {}, "Anzeige im Gastraum"),
+        h("p", { class: "muted" }, "Zeigt je Bahn nur Frei, In Benutzung oder Gesperrt, keine Namen. Wer den Link kennt, kann die Anzeige sehen."),
+        url ? h("p", {}, h("a", { href: url, target: "_blank", rel: "noopener" }, url)) : h("p", { class: "muted" }, "Die Anzeige ist ausgeschaltet."),
+        h("button", { class: "small", onclick: () => act(() => api("POST", BASE + "display-link")) }, url ? "Neuen Link erzeugen" : "Anzeige einschalten"),
+        url ? h("button", { class: "small secondary", onclick: () => act(() => api("DELETE", BASE + "display-link")) }, "Ausschalten") : null));
       parts.push(h("div", { class: "card" }, h("h2", {}, "Neuer Stand"), h("form", { onsubmit: (e) => {
         e.preventDefault();
         const f = new FormData(e.target);

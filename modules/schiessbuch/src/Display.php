@@ -1,0 +1,142 @@
+<?php
+declare(strict_types=1);
+
+namespace Schiessbuch\Mod\Book;
+
+use Schiessbuch\Audit;
+use Schiessbuch\Db;
+use Schiessbuch\Http;
+use Schiessbuch\Request;
+use Schiessbuch\ScopedRouter;
+
+/** Öffentliche, nur lesende Standanzeige für den Gastraum. Zeigt je Bahn nur frei, belegt oder gesperrt, keine Namen. */
+final class Display
+{
+    private const PAGE = <<<'HTML'
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Standübersicht</title>
+<style>
+html,body{margin:0;height:100%;background:#10161c;color:#fff;font-family:system-ui,Segoe UI,Roboto,sans-serif}
+body{display:flex;flex-direction:column;padding:2.5vmin;box-sizing:border-box}
+header{font-size:4.5vmin;font-weight:700;margin-bottom:2.5vmin}
+#c{flex:1;display:flex;flex-direction:column;gap:3vmin;overflow:hidden}
+h2{margin:0 0 1.2vmin;font-size:3.6vmin;font-weight:600}
+.g{display:flex;flex-wrap:wrap;gap:1.5vmin}
+.t{min-width:17vmin;padding:2.4vmin 3vmin;border-radius:1.5vmin;text-align:center}
+.t b{display:block;font-size:5vmin}
+.t span{font-size:3vmin}
+.free{background:#1e7d3a}
+.busy{background:#b3261e}
+.blocked{background:#6b6f76}
+footer{display:flex;flex-wrap:wrap;gap:3vmin;font-size:2.6vmin;margin-top:2vmin;opacity:.9}
+#e{color:#ffb74d}
+</style>
+</head>
+<body>
+<header>Standübersicht</header>
+<div id="c"></div>
+<footer><span id="u"></span><span id="e"></span></footer>
+<script>
+(function () {
+  var url = location.pathname.replace(/\/page$/, "");
+  var T = { free: "Frei", busy: "In Benutzung", blocked: "Gesperrt" };
+  var c = document.getElementById("c"), e = document.getElementById("e"), u = document.getElementById("u");
+  function el(t, cl, tx) { var n = document.createElement(t); if (cl) n.className = cl; if (tx !== undefined) n.textContent = tx; return n; }
+  function draw(d) {
+    var f = document.createDocumentFragment();
+    d.ranges.forEach(function (r) {
+      var s = el("section"); s.appendChild(el("h2", "", r.name));
+      var g = el("div", "g");
+      r.lanes.forEach(function (l) {
+        var t = el("div", "t " + l.state);
+        t.appendChild(el("b", "", "Bahn " + l.label));
+        t.appendChild(el("span", "", T[l.state] || ""));
+        g.appendChild(t);
+      });
+      s.appendChild(g); f.appendChild(s);
+    });
+    if (!d.ranges.length) f.appendChild(el("p", "", "Keine Bahnen eingerichtet."));
+    c.replaceChildren(f);
+  }
+  function load() {
+    fetch(url, { cache: "no-store" })
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+      .then(function (d) {
+        draw(d); e.textContent = "";
+        var n = new Date();
+        u.textContent = "Stand " + n.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) + " Uhr";
+      })
+      .catch(function () { e.textContent = "Verbindung unterbrochen, Anzeige evtl. veraltet"; });
+  }
+  load();
+  setInterval(load, 10000);
+})();
+</script>
+</body>
+</html>
+HTML;
+
+    private static function check(string $t): void
+    {
+        $row = Db::pdo()->query('SELECT token FROM sb_display WHERE id = 1')->fetch();
+        if (!$row || !preg_match('/^[0-9a-f]{32}$/', $t) || !hash_equals((string)$row['token'], $t)) {
+            Http::error(404, 'not_found', 'Anzeige nicht gefunden');
+        }
+    }
+
+    public static function register(ScopedRouter $r): void
+    {
+        $r->add('GET', '/display/{token}', static function (Request $req, array $p): array {
+            self::check($p['token']);
+            $pdo = Db::pdo();
+            $pdo->exec("UPDATE sb_occupancy SET ended_at = started_at + interval '12 hours' "
+                . "WHERE ended_at IS NULL AND started_at < now() - interval '12 hours'");
+            $rows = $pdo->query('SELECT r.id::text AS rid, r.name, l.label, '
+                . "CASE WHEN l.blocked THEN 'blocked' WHEN o.id IS NOT NULL THEN 'busy' ELSE 'free' END AS state "
+                . 'FROM sb_ranges r JOIN sb_lanes l ON l.range_id = r.id '
+                . 'LEFT JOIN sb_occupancy o ON o.lane_id = l.id AND o.ended_at IS NULL '
+                . 'WHERE r.active AND l.active ORDER BY r.name, length(l.label), l.label')->fetchAll();
+            $out = [];
+            foreach ($rows as $row) {
+                $out[$row['rid']]['name'] = $row['name'];
+                $out[$row['rid']]['lanes'][] = ['label' => $row['label'], 'state' => $row['state']];
+            }
+            header('Cache-Control: no-store');
+            return ['ranges' => array_values($out)];
+        }, null);
+
+        $r->add('GET', '/display/{token}/page', static function (Request $req, array $p): never {
+            self::check($p['token']);
+            header('Content-Type: text/html; charset=utf-8');
+            header('Cache-Control: no-store');
+            header('Referrer-Policy: no-referrer');
+            header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'");
+            echo self::PAGE;
+            exit;
+        }, null);
+
+        $r->add('GET', '/display-link', static function (Request $req): array {
+            $row = Db::pdo()->query('SELECT token FROM sb_display WHERE id = 1')->fetch();
+            return ['token' => $row ? $row['token'] : null];
+        }, 'admin');
+
+        $r->add('POST', '/display-link', static function (Request $req): array {
+            $token = bin2hex(random_bytes(16));
+            $st = Db::pdo()->prepare('INSERT INTO sb_display(id, token) VALUES (1, :t) ON CONFLICT (id) DO UPDATE SET token = EXCLUDED.token');
+            $st->execute([':t' => $token]);
+            Audit::log($req->user['id'], 'display_link_reset', 'sb_display', '1');
+            return ['token' => $token];
+        }, 'admin');
+
+        $r->add('DELETE', '/display-link', static function (Request $req): ?array {
+            Db::pdo()->exec('DELETE FROM sb_display WHERE id = 1');
+            Audit::log($req->user['id'], 'display_link_off', 'sb_display', '1');
+            return null;
+        }, 'admin');
+    }
+}

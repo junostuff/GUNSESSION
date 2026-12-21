@@ -40,11 +40,11 @@ final class Ranges
             . "WHERE ended_at IS NULL AND started_at < now() - interval '12 hours'");
     }
 
-    private static function active(Request $req): bool
+    private static function bool(Request $req, string $key): bool
     {
-        $a = $req->json()['active'] ?? null;
+        $a = $req->json()[$key] ?? null;
         if (!is_bool($a)) {
-            Http::error(422, 'validation_error', 'active muss true oder false sein');
+            Http::error(422, 'validation_error', $key . ' muss true oder false sein');
         }
         return $a;
     }
@@ -65,7 +65,7 @@ final class Ranges
             $tags = $admin && ($req->query['tags'] ?? '') === '1';
             $pdo = Db::pdo();
             $ranges = $pdo->query('SELECT id::text AS id, name, note, active FROM sb_ranges ORDER BY name')->fetchAll();
-            $st = $pdo->prepare('SELECT l.id::text AS id, l.range_id::text AS range_id, l.label, l.active, l.tag_token, '
+            $st = $pdo->prepare('SELECT l.id::text AS id, l.range_id::text AS range_id, l.label, l.active, l.blocked, l.tag_token, '
                 . '(o.id IS NOT NULL) AS occupied, COALESCE(o.user_id = CAST(:u AS uuid), false) AS mine, '
                 . "u.first_name || ' ' || u.last_name AS occupant FROM sb_lanes l "
                 . 'LEFT JOIN sb_occupancy o ON o.lane_id = l.id AND o.ended_at IS NULL LEFT JOIN users u ON u.id = o.user_id '
@@ -77,6 +77,7 @@ final class Ranges
                     'id' => $l['id'],
                     'label' => $l['label'],
                     'active' => self::flag($l['active']),
+                    'blocked' => self::flag($l['blocked']),
                     'occupied' => self::flag($l['occupied']),
                     'mine' => self::flag($l['mine']),
                     'occupant' => $staff ? $l['occupant'] : null,
@@ -103,7 +104,7 @@ final class Ranges
             if (!preg_match('/^[0-9a-f]{32}$/', $p['token'])) {
                 Http::error(404, 'not_found', 'Dieses Tag ist unbekannt.');
             }
-            $st = Db::pdo()->prepare('SELECT l.id::text AS id, l.label, r.id::text AS range_id, r.name AS range_name, '
+            $st = Db::pdo()->prepare('SELECT l.id::text AS id, l.label, l.blocked, r.id::text AS range_id, r.name AS range_name, '
                 . '(o.id IS NOT NULL) AS occupied, COALESCE(o.user_id = CAST(:u AS uuid), false) AS mine '
                 . 'FROM sb_lanes l JOIN sb_ranges r ON r.id = l.range_id '
                 . 'LEFT JOIN sb_occupancy o ON o.lane_id = l.id AND o.ended_at IS NULL '
@@ -117,6 +118,7 @@ final class Ranges
                 'lane' => ['id' => $row['id'], 'label' => $row['label'], 'range_id' => $row['range_id'], 'range_name' => $row['range_name']],
                 'occupied' => self::flag($row['occupied']),
                 'mine' => self::flag($row['mine']),
+                'blocked' => self::flag($row['blocked']),
             ];
         });
     }
@@ -152,12 +154,15 @@ final class Ranges
             self::expire();
             $id = self::id($p['id']);
             $pdo = Db::pdo();
-            $st = $pdo->prepare('SELECT l.label, r.name AS range_name FROM sb_lanes l JOIN sb_ranges r ON r.id = l.range_id '
+            $st = $pdo->prepare('SELECT l.label, l.blocked, r.name AS range_name FROM sb_lanes l JOIN sb_ranges r ON r.id = l.range_id '
                 . 'WHERE l.id = CAST(:i AS uuid) AND l.active AND r.active');
             $st->execute([':i' => $id]);
             $lane = $st->fetch();
             if (!$lane) {
                 Http::error(404, 'not_found', 'Bahn nicht gefunden oder ausgeblendet');
+            }
+            if (self::flag($lane['blocked'])) {
+                Http::error(409, 'conflict', 'Diese Bahn ist gesperrt.');
             }
             $uid = (string)$req->user['id'];
             try {
@@ -227,7 +232,7 @@ final class Ranges
         $r->add('PUT', '/ranges/{id}', static function (Request $req, array $p): ?array {
             $id = self::id($p['id']);
             $st = Db::pdo()->prepare('UPDATE sb_ranges SET active = CAST(:a AS boolean) WHERE id = CAST(:i AS uuid) RETURNING id');
-            $st->execute([':a' => self::active($req) ? 'true' : 'false', ':i' => $id]);
+            $st->execute([':a' => self::bool($req, 'active') ? 'true' : 'false', ':i' => $id]);
             if (!$st->fetch()) {
                 Http::error(404, 'not_found', 'Stand nicht gefunden');
             }
@@ -260,13 +265,25 @@ final class Ranges
         $r->add('PUT', '/lanes/{id}', static function (Request $req, array $p): ?array {
             $id = self::id($p['id']);
             $st = Db::pdo()->prepare('UPDATE sb_lanes SET active = CAST(:a AS boolean) WHERE id = CAST(:i AS uuid) RETURNING id');
-            $st->execute([':a' => self::active($req) ? 'true' : 'false', ':i' => $id]);
+            $st->execute([':a' => self::bool($req, 'active') ? 'true' : 'false', ':i' => $id]);
             if (!$st->fetch()) {
                 Http::error(404, 'not_found', 'Bahn nicht gefunden');
             }
             Audit::log($req->user['id'], 'lane_update', 'sb_lane', $id);
             return null;
         }, 'admin');
+
+        $r->add('PUT', '/lanes/{id}/block', static function (Request $req, array $p): ?array {
+            $id = self::id($p['id']);
+            $blocked = self::bool($req, 'blocked');
+            $st = Db::pdo()->prepare('UPDATE sb_lanes SET blocked = CAST(:b AS boolean) WHERE id = CAST(:i AS uuid) RETURNING id');
+            $st->execute([':b' => $blocked ? 'true' : 'false', ':i' => $id]);
+            if (!$st->fetch()) {
+                Http::error(404, 'not_found', 'Bahn nicht gefunden');
+            }
+            Audit::log($req->user['id'], $blocked ? 'lane_block' : 'lane_unblock', 'sb_lane', $id);
+            return null;
+        }, 'staff');
 
         $r->add('POST', '/lanes/{id}/token', static function (Request $req, array $p): ?array {
             $id = self::id($p['id']);
