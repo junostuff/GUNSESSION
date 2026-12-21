@@ -5,13 +5,10 @@
   const SB = window.SB;
   if (!SB) return;
 
-  /* Die Einchecken-Seite (Pfad /stand) bleibt im Hauptmenü. */
-  const KEEP = ["#/stand"];
-
   const GROUPS = [
     { label: "Verwaltung", admin: false, sections: [{ title: null, items: [
       { re: /best[aä]tig/i }, { re: /import/i }, { path: "/clubweapons" }, { re: /^disziplin/i },
-      { re: /st[aä]nd|bahn/i }, { path: "/auszug" }, { path: "/users" }] }] },
+      { path: "/stand" }, { re: /st[aä]nd|bahn/i }, { path: "/auszug" }, { path: "/users" }] }] },
     { label: "Admin", admin: true, sections: [
       { title: "Verein", items: [{ path: "/club", text: "Vereinsdaten und E-Mail" }] },
       { title: "System", items: [{ path: "/system", text: "Updates und Module" }, { path: "/clubs", text: "Vereine (Mandanten)" }] },
@@ -55,7 +52,7 @@
     if (!SB.state || !SB.state.user) return;
     const links = Array.from(nav.children).filter((n) => n.tagName === "A");
     const used = new Set();
-    const find = (it) => links.find((a) => !used.has(a) && !KEEP.includes(a.getAttribute("href"))
+    const find = (it) => links.find((a) => !used.has(a)
       && (it.path ? a.getAttribute("href") === "#" + it.path : it.re.test(a.textContent)));
     const before = nav.querySelector('a[href="#/profile"]');
     for (const g of GROUPS) {
