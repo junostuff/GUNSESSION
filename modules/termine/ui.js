@@ -61,6 +61,11 @@
       try { await api("POST", BASE + "events/" + e.id + "/pause", { until: iso }); await reload(); }
       catch (err) { fail(err); }
     };
+    const resume = async () => {
+      if (!confirm("Die Pause der Serie „" + e.title + "“ jetzt beenden? Der nächste reguläre Termin gilt wieder, spätere Termine der Serie werden ersetzt und ihre Zu- und Absagen gehen verloren.")) return;
+      try { await api("POST", BASE + "events/" + e.id + "/resume", {}); await reload(); }
+      catch (err) { fail(err); }
+    };
 
     const mine = e.my_response
       ? h("span", { class: "badge " + (e.my_response === "yes" ? "active" : "disabled") }, e.my_response === "yes" ? "Du hast zugesagt" : "Du hast abgesagt")
@@ -75,7 +80,7 @@
     ];
     note.id = "note-" + e.id;
     const serial = !!e.series_id && !e.is_past;
-    const paused = e.series_id && e.paused_until && e.paused_until >= today();
+    const paused = !!(e.series_id && e.paused_until && e.paused_until >= today());
 
     return h("div", { class: "card" },
       h("h2", {}, e.title, e.is_today ? [" ", h("span", { class: "badge pending" }, "Heute")] : null),
@@ -90,7 +95,8 @@
       h("div", { class: "btnrow" },
         h("button", { type: "button", class: "small secondary", onclick: showPeople }, "Teilnehmer"),
         e.can_edit ? h("button", { type: "button", class: "small secondary", onclick: () => { editing = e; reload(); window.scrollTo(0, 0); } }, "Bearbeiten") : null,
-        e.can_edit && serial ? h("button", { type: "button", class: "small secondary", onclick: pause }, "Serie aussetzen") : null,
+        e.can_edit && serial ? h("button", { type: "button", class: "small secondary", onclick: pause }, paused ? "Pause ändern" : "Serie aussetzen") : null,
+        e.can_edit && serial && paused ? h("button", { type: "button", class: "small secondary", onclick: resume }, "Pause beenden") : null,
         e.can_edit && serial ? h("button", { type: "button", class: "small secondary", onclick: () => del("this", "Nur den Termin am " + day(e.event_date) + " entfallen lassen? Zu- und Absagen gehen verloren, die Serie läuft danach weiter.") }, "Termin entfallen lassen") : null,
         e.can_edit && serial ? h("button", { type: "button", class: "small danger", onclick: () => del("series", "Serie „" + e.title + "“ beenden? Dieser und alle künftigen Termine werden gelöscht, vergangene bleiben sichtbar.") }, "Serie beenden") : null,
         e.can_edit && !serial ? h("button", { type: "button", class: "small danger", onclick: () => del(null, "Termin „" + e.title + "“ löschen? Zu- und Absagen gehen verloren.") }, "Löschen") : null),
