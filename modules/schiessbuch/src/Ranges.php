@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Schiessbuch\Mod\Book;
 
+use PDO;
 use PDOException;
 use Schiessbuch\Audit;
 use Schiessbuch\Db;
@@ -64,7 +65,7 @@ final class Ranges
             $staff = self::isStaff($req);
             $tags = $admin && ($req->query['tags'] ?? '') === '1';
             $pdo = Db::pdo();
-            $ranges = $pdo->query('SELECT id::text AS id, name, note, active FROM sb_ranges ORDER BY name')->fetchAll();
+            $ranges = $pdo->query('SELECT id::text AS id, name, note, active FROM sb_ranges ORDER BY sort_order, name')->fetchAll();
             $st = $pdo->prepare('SELECT l.id::text AS id, l.range_id::text AS range_id, l.label, l.active, l.blocked, l.tag_token, '
                 . '(o.id IS NOT NULL) AS occupied, COALESCE(o.user_id = CAST(:u AS uuid), false) AS mine, '
                 . "u.first_name || ' ' || u.last_name AS occupant FROM sb_lanes l "
@@ -143,7 +144,7 @@ final class Ranges
             $st = Db::pdo()->query("SELECT o.id::text AS id, u.first_name || ' ' || u.last_name AS member, u.member_no, "
                 . 'l.label AS lane_label, r.name AS range_name, o.started_at FROM sb_occupancy o '
                 . 'JOIN sb_lanes l ON l.id = o.lane_id JOIN sb_ranges r ON r.id = l.range_id JOIN users u ON u.id = o.user_id '
-                . 'WHERE o.ended_at IS NULL ORDER BY r.name, length(l.label), l.label');
+                . 'WHERE o.ended_at IS NULL ORDER BY r.sort_order, r.name, length(l.label), l.label');
             return array_map(static function (array $o): array {
                 $o['started_at'] = self::iso($o['started_at']);
                 return $o;
@@ -216,7 +217,8 @@ final class Ranges
     {
         $r->add('POST', '/ranges', static function (Request $req): never {
             try {
-                $st = Db::pdo()->prepare('INSERT INTO sb_ranges(name, note) VALUES (:n, :o) RETURNING id::text AS id');
+                $st = Db::pdo()->prepare('INSERT INTO sb_ranges(name, note, sort_order) VALUES (:n, :o, '
+                    . '(SELECT COALESCE(MAX(sort_order), 0) + 1 FROM sb_ranges)) RETURNING id::text AS id');
                 $st->execute([':n' => $req->str('name', 1, 80), ':o' => $req->optStr('note', 200)]);
             } catch (PDOException $e) {
                 if ($e->getCode() === '23505') {
@@ -237,6 +239,35 @@ final class Ranges
                 Http::error(404, 'not_found', 'Stand nicht gefunden');
             }
             Audit::log($req->user['id'], 'range_update', 'sb_range', $id);
+            return null;
+        }, 'admin');
+
+        $r->add('PUT', '/ranges/{id}/move', static function (Request $req, array $p): ?array {
+            $id = self::id($p['id']);
+            $dir = $req->json()['direction'] ?? null;
+            if ($dir !== 'up' && $dir !== 'down') {
+                Http::error(422, 'validation_error', 'direction muss up oder down sein');
+            }
+            $pdo = Db::pdo();
+            $pdo->beginTransaction();
+            $ids = $pdo->query('SELECT id::text FROM sb_ranges ORDER BY sort_order, name FOR UPDATE')->fetchAll(PDO::FETCH_COLUMN);
+            $i = array_search($id, $ids, true);
+            if ($i === false) {
+                $pdo->rollBack();
+                Http::error(404, 'not_found', 'Stand nicht gefunden');
+            }
+            $j = $dir === 'up' ? $i - 1 : $i + 1;
+            if ($j < 0 || $j >= count($ids)) {
+                $pdo->rollBack();
+                return null;
+            }
+            [$ids[$i], $ids[$j]] = [$ids[$j], $ids[$i]];
+            $up = $pdo->prepare('UPDATE sb_ranges SET sort_order = :o WHERE id = CAST(:i AS uuid)');
+            foreach ($ids as $pos => $rid) {
+                $up->execute([':o' => $pos + 1, ':i' => $rid]);
+            }
+            $pdo->commit();
+            Audit::log($req->user['id'], 'range_move', 'sb_range', $id, ['direction' => $dir]);
             return null;
         }, 'admin');
 

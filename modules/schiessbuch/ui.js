@@ -475,6 +475,10 @@
         location.hash = "#/book";
       } catch (err) { out.replaceChildren(msgBox(err.message, false)); }
     };
+    const forceOut = (o) => {
+      if (!confirm(o.member + " von Bahn " + o.lane_label + " (" + o.range_name + ") ausbuchen?")) return;
+      act(() => api("POST", BASE + "occupancy/" + o.id + "/checkout"));
+    };
     const writeTag = (r, l) => {
       if (!window.SBApp || !window.SBApp.hasNfc()) {
         out.replaceChildren(msgBox("Tags lassen sich nur in der Android-App mit NFC beschreiben.", false));
@@ -503,8 +507,7 @@
       const liveRows = live.map((o) => h("tr", {},
         h("td", {}, o.member + (o.member_no ? " (" + o.member_no + ")" : "")), h("td", {}, o.range_name),
         h("td", {}, o.lane_label), h("td", {}, hhmm(o.started_at)),
-        h("td", { class: "actions" }, h("button", { class: "small secondary",
-          onclick: () => act(() => api("POST", BASE + "occupancy/" + o.id + "/checkout")) }, "Beenden"))));
+        h("td", { class: "actions" }, h("button", { class: "small danger", onclick: () => forceOut(o) }, "Ausbuchen"))));
       const liveTable = h("div", { class: "scroll" }, h("table", {},
         h("thead", {}, h("tr", {}, ["Mitglied", "Stand", "Bahn", "Seit", ""].map((x) => h("th", {}, x)))),
         h("tbody", {}, liveRows)));
@@ -513,15 +516,17 @@
         h("button", { class: "secondary small", onclick: reload }, "Aktualisieren")));
     }
 
-    for (const r of ranges) {
+    for (const [idx, r] of ranges.entries()) {
       const rows = r.lanes.map((l) => {
         const status = l.blocked ? h("span", { class: "badge disabled" }, "Gesperrt")
           : l.mine ? h("span", { class: "badge active" }, "Du")
             : l.occupied ? h("span", { class: "badge pending" }, staff && l.occupant ? l.occupant : "Belegt")
               : h("span", { class: "muted" }, l.active ? "Frei" : "Ausgeblendet");
         const btns = [];
+        const occ = staff && l.occupied && !l.mine ? live.find((o) => o.range_name === r.name && o.lane_label === l.label) : null;
         if (l.active && l.mine) btns.push(h("button", { class: "small", onclick: () => checkout(mine.open) }, "Abmelden"));
         else if (l.active && !l.occupied && !l.blocked) btns.push(h("button", { class: "small", onclick: () => checkin(l) }, "Anmelden"));
+        if (occ) btns.push(h("button", { class: "small danger", onclick: () => forceOut(occ) }, "Ausbuchen"));
         if (staff && l.active) {
           btns.push(h("button", { class: "small secondary",
             onclick: () => act(() => api("PUT", BASE + "lanes/" + l.id + "/block", { blocked: !l.blocked })) }, l.blocked ? "Freigeben" : "Sperren"));
@@ -543,7 +548,11 @@
         ...field("Neue Bahn (z. B. 1 oder 25 m links)", "lane_" + r.id, "text", { name: "label", required: true, maxlength: 40 }),
         h("button", { type: "submit", class: "small" }, "Bahn anlegen"),
         h("button", { type: "button", class: "small secondary", onclick: () => act(() => api("PUT", BASE + "ranges/" + r.id, { active: !r.active })) },
-          r.active ? "Stand ausblenden" : "Stand einblenden"));
+          r.active ? "Stand ausblenden" : "Stand einblenden"),
+        h("button", { type: "button", class: "small secondary", disabled: idx === 0,
+          onclick: () => act(() => api("PUT", BASE + "ranges/" + r.id + "/move", { direction: "up" })) }, "↑ Stand nach oben"),
+        h("button", { type: "button", class: "small secondary", disabled: idx === ranges.length - 1,
+          onclick: () => act(() => api("PUT", BASE + "ranges/" + r.id + "/move", { direction: "down" })) }, "↓ Stand nach unten"));
       parts.push(h("div", { class: "card" }, h("h2", {}, r.name + (r.active ? "" : " (ausgeblendet)")),
         r.note ? h("p", { class: "muted" }, r.note) : null,
         r.lanes.length ? h("div", { class: "scroll" }, h("table", {}, h("tbody", {}, rows))) : h("p", { class: "muted" }, "Keine Bahnen angelegt."),

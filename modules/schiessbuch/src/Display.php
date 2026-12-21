@@ -129,7 +129,7 @@ HTML;
                 . "CASE WHEN l.blocked THEN 'blocked' WHEN o.id IS NOT NULL THEN 'busy' ELSE 'free' END AS state "
                 . 'FROM sb_ranges r JOIN sb_lanes l ON l.range_id = r.id '
                 . 'LEFT JOIN sb_occupancy o ON o.lane_id = l.id AND o.ended_at IS NULL '
-                . 'WHERE r.active AND l.active ORDER BY r.name, length(l.label), l.label')->fetchAll();
+                . 'WHERE r.active AND l.active ORDER BY r.sort_order, r.name, length(l.label), l.label')->fetchAll();
             $out = [];
             foreach ($rows as $row) {
                 $out[$row['rid']]['name'] = $row['name'];
