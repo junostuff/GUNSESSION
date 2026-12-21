@@ -10,6 +10,7 @@ use Schiessbuch\Mod\Book\Routes;
 use Schiessbuch\Mod\Book\Sessions;
 use Schiessbuch\ScopedRouter;
 
+require_once __DIR__ . '/src/UiPatch.php';
 require_once __DIR__ . '/src/Routes.php';
 require_once __DIR__ . '/src/Report.php';
 require_once __DIR__ . '/src/Sessions.php';
