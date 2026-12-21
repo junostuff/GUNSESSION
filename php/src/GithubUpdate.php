@@ -15,14 +15,17 @@ use ZipArchive;
  * Im Mehrmandanten-Betrieb installiert jeder Verein seine Module selbst; der Update-Stand wird je Verein geführt,
  * das Kern-Update bleibt dem Betreiber-Mandanten vorbehalten. Der Betreiber kann den Zweig (Kanal) wechseln;
  * ist die Version im Zweig älter als die installierte, ist das ein Downgrade, das ausdrücklich bestätigt werden muss.
+ * Die Version eines Moduls steht in modules/<key>/VERSION. Fehlt die Datei oder ist ihre Version nicht höher als die
+ * installierte, wird wie bisher die Patch-Stelle hochgezählt.
  */
 final class GithubUpdate
 {
     private const MAX_TGZ = 52428800;
+    private const VERSION_RE = '/^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.]+)?$/';
 
     private static function repo(): string
     {
-        $r = Env::get('UPDATE_GITHUB_REPO', 'junostuff/GUNSESSION-LOG') ?? '';
+        $r = Env::get('UPDATE_GITHUB_REPO', 'junostuff/GUNSESSION') ?? '';
         if (!preg_match('#^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$#', $r)) {
             throw new PackageException('UPDATE_GITHUB_REPO ist ungültig');
         }
@@ -141,6 +144,17 @@ final class GithubUpdate
         return $a . '.' . $b . '.' . ($c + 1);
     }
 
+    /** Version aus modules/<key>/VERSION, oder null, wenn die Datei fehlt oder ungültig ist. */
+    private static function moduleVersion(string $dir): ?string
+    {
+        $f = $dir . '/VERSION';
+        if (!is_file($f)) {
+            return null;
+        }
+        $v = trim((string)file_get_contents($f));
+        return preg_match(self::VERSION_RE, $v) ? $v : null;
+    }
+
     /**
      * Vergleicht das Repo mit dem installierten Stand. core.direction: upgrade (Repo neuer), downgrade (Repo älter,
      * dann ist nur downgrade_to gesetzt), rebuild (gleiche Version, anderer Code) oder current.
@@ -149,7 +163,7 @@ final class GithubUpdate
     {
         $state = self::state();
         $repoV = trim((string)file_get_contents($src . '/VERSION'));
-        if (!preg_match('/^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.]+)?$/', $repoV)) {
+        if (!preg_match(self::VERSION_RE, $repoV)) {
             throw new PackageException('VERSION im Repository ist ungültig');
         }
         $cur = $u->currentVersion();
@@ -181,12 +195,13 @@ final class GithubUpdate
             }
             $hash = self::treeHash($dirM, ['']);
             $inst = $installed[$key] ?? null;
+            $fileV = self::moduleVersion($dirM);
             if ($inst === null) {
                 $status = 'new';
-                $t = '1.0.0';
+                $t = $fileV ?? '1.0.0';
             } elseif (($state['modules'][$key] ?? '') !== $hash) {
                 $status = 'update';
-                $t = self::bump($inst['version']);
+                $t = ($fileV !== null && version_compare($fileV, $inst['version'], '>')) ? $fileV : self::bump($inst['version']);
             } else {
                 $status = 'current';
                 $t = null;

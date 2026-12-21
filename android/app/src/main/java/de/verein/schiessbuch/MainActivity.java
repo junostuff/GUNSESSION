@@ -12,10 +12,13 @@ import android.nfc.NdefMessage;
 import android.nfc.NdefRecord;
 import android.nfc.NfcAdapter;
 import android.nfc.Tag;
+import android.nfc.tech.MifareUltralight;
 import android.nfc.tech.Ndef;
 import android.nfc.tech.NdefFormatable;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Menu;
@@ -32,6 +35,9 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import org.json.JSONObject;
@@ -41,6 +47,7 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE = 1;
     private static final int REQ_MENU_RELOAD = 1;
     private static final int REQ_MENU_SERVER = 2;
+    private static final long WRITE_TIMEOUT_MS = 30000;
     private static final String LANE_URI = "schiessbuch://lane/[0-9a-f]{32}";
 
     private WebView web;
@@ -49,6 +56,14 @@ public class MainActivity extends Activity {
     private NfcAdapter nfc;
     private String pendingTag;
     private volatile String writeUri;
+    private AlertDialog writeDialog;
+    private TextView writeText;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable writeTimeout = () -> {
+        if (writeUri != null) {
+            finishWrite(false, "Zeitüberschreitung: Es wurde kein Tag erkannt.");
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -141,6 +156,59 @@ public class MainActivity extends Activity {
         return t != null && t.matches("[0-9a-f]{32}") ? t : null;
     }
 
+    private static String errText(Exception e) {
+        String m = e.getMessage();
+        return e.getClass().getSimpleName() + (m == null || m.isEmpty() ? "" : ": " + m);
+    }
+
+    /** Schreibt eine NDEF-Nachricht direkt auf die Speicherseiten eines NTAG/Ultralight-Tags (ohne vorhandene NDEF-Struktur). */
+    private String writeUltralight(Tag tag, byte[] ndef) {
+        MifareUltralight mu = MifareUltralight.get(tag);
+        if (mu == null) {
+            return "Kein NTAG/Ultralight-Tag.";
+        }
+        try {
+            mu.connect();
+            try {
+                byte[] cc = mu.readPages(3);
+                int capacity;
+                if ((cc[0] & 0xff) == 0xE1) {
+                    capacity = (cc[2] & 0xff) * 8;
+                } else {
+                    mu.writePage(3, new byte[] {(byte) 0xE1, 0x10, 0x12, 0x00});
+                    capacity = 144;
+                }
+                if (ndef.length > 254) {
+                    return "Die Nachricht ist zu lang.";
+                }
+                int total = ndef.length + 3;
+                int padded = (total + 3) / 4 * 4;
+                if (padded > capacity) {
+                    return "Das Tag ist zu klein (" + capacity + " Byte, nötig " + padded + ").";
+                }
+                byte[] data = new byte[padded];
+                data[0] = 0x03;
+                data[1] = (byte) ndef.length;
+                System.arraycopy(ndef, 0, data, 2, ndef.length);
+                data[2 + ndef.length] = (byte) 0xFE;
+                for (int i = 0; i < padded / 4; i++) {
+                    byte[] page = new byte[4];
+                    System.arraycopy(data, i * 4, page, 0, 4);
+                    mu.writePage(4 + i, page);
+                }
+            } finally {
+                try {
+                    mu.close();
+                } catch (Exception ignored) {
+                    // schon geschlossen
+                }
+            }
+            return null;
+        } catch (Exception e) {
+            return "Direktes Schreiben fehlgeschlagen: " + errText(e);
+        }
+    }
+
     private String writeNdef(Tag tag, String uri) {
         try {
             NdefMessage msg = new NdefMessage(new NdefRecord[] {
@@ -161,25 +229,122 @@ public class MainActivity extends Activity {
                 }
                 return null;
             }
+            String rawErr = null;
+            if (MifareUltralight.get(tag) != null) {
+                rawErr = writeUltralight(tag, msg.toByteArray());
+                if (rawErr == null) {
+                    return null;
+                }
+            }
             NdefFormatable f = NdefFormatable.get(tag);
             if (f == null) {
-                return "Dieses Tag lässt sich nicht beschreiben.";
+                return rawErr != null ? rawErr : "Dieses Tag lässt sich nicht beschreiben.";
             }
-            f.connect();
             try {
-                f.format(msg);
-            } finally {
-                f.close();
+                f.connect();
+                try {
+                    f.format(msg);
+                } finally {
+                    f.close();
+                }
+            } catch (Exception e) {
+                return (rawErr != null ? rawErr + " " : "") + "Formatieren fehlgeschlagen: " + errText(e);
             }
             return null;
         } catch (Exception e) {
-            return "Schreiben fehlgeschlagen: " + e.getMessage();
+            return "Schreiben fehlgeschlagen: " + errText(e);
         }
+    }
+
+    private static String techs(Tag tag) {
+        StringBuilder sb = new StringBuilder();
+        for (String t : tag.getTechList()) {
+            if (sb.length() > 0) {
+                sb.append(", ");
+            }
+            sb.append(t.substring(t.lastIndexOf('.') + 1));
+        }
+        return sb.toString();
     }
 
     private void reportWrite(boolean ok, String msg) {
         final String js = "window.SBNfcWritten && window.SBNfcWritten(" + ok + "," + JSONObject.quote(msg == null ? "" : msg) + ")";
         runOnUiThread(() -> web.evaluateJavascript(js, null));
+    }
+
+    private void startWrite(String uri) {
+        writeUri = uri;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (24 * getResources().getDisplayMetrics().density);
+        box.setPadding(pad, pad, pad, pad / 2);
+        writeText = new TextView(this);
+        writeText.setTextSize(16);
+        writeText.setText("Tag an die Rückseite des Handys halten und ruhig liegen lassen …");
+        ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setIndeterminate(true);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = pad / 2;
+        box.addView(writeText);
+        box.addView(bar, lp);
+        writeDialog = new AlertDialog.Builder(this)
+                .setTitle("Tag beschreiben")
+                .setView(box)
+                .setCancelable(false)
+                .setNegativeButton("Abbrechen", (d, w) -> finishWrite(false, "Abgebrochen."))
+                .show();
+        try {
+            nfc.enableReaderMode(this, this::doWrite,
+                    NfcAdapter.FLAG_READER_NFC_A | NfcAdapter.FLAG_READER_NFC_B | NfcAdapter.FLAG_READER_NFC_F
+                            | NfcAdapter.FLAG_READER_NFC_V | NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS, null);
+        } catch (Exception e) {
+            finishWrite(false, "NFC konnte nicht gestartet werden: " + e.getMessage());
+            return;
+        }
+        handler.postDelayed(writeTimeout, WRITE_TIMEOUT_MS);
+    }
+
+    private void doWrite(Tag tag) {
+        final String uri = writeUri;
+        if (uri == null || tag == null) {
+            return;
+        }
+        writeUri = null;
+        runOnUiThread(() -> {
+            if (writeText != null) {
+                writeText.setText("Tag erkannt (" + techs(tag) + "), schreibe …");
+            }
+        });
+        String err = writeNdef(tag, uri);
+        if (err != null) {
+            err = err + " (Tag-Typ: " + techs(tag) + ")";
+        }
+        final String result = err;
+        runOnUiThread(() -> finishWrite(result == null, result));
+    }
+
+    private void finishWrite(boolean ok, String msg) {
+        if (writeDialog == null) {
+            return;
+        }
+        handler.removeCallbacks(writeTimeout);
+        writeUri = null;
+        try {
+            writeDialog.dismiss();
+        } catch (Exception ignored) {
+            // schon geschlossen
+        }
+        writeDialog = null;
+        writeText = null;
+        if (nfc != null) {
+            try {
+                nfc.disableReaderMode(this);
+            } catch (Exception ignored) {
+                // schon beendet
+            }
+        }
+        Toast.makeText(this, ok ? "Tag beschrieben" : (msg == null ? "Fehlgeschlagen" : msg), Toast.LENGTH_LONG).show();
+        reportWrite(ok, msg);
     }
 
     private void handleIntent(Intent i) {
@@ -192,11 +357,8 @@ public class MainActivity extends Activity {
             return;
         }
         Tag tag = i.getParcelableExtra(NfcAdapter.EXTRA_TAG);
-        String uri = writeUri;
-        if (uri != null && tag != null) {
-            writeUri = null;
-            String err = writeNdef(tag, uri);
-            reportWrite(err == null, err);
+        if (writeUri != null && tag != null) {
+            doWrite(tag);
             return;
         }
         String token = laneToken(tag, i);
@@ -238,12 +400,17 @@ public class MainActivity extends Activity {
                 reportWrite(false, "NFC ist ausgeschaltet. Bitte in den Android-Einstellungen einschalten.");
                 return;
             }
-            writeUri = uri;
+            runOnUiThread(() -> {
+                if (writeDialog != null) {
+                    finishWrite(false, "Abgebrochen.");
+                }
+                startWrite(uri);
+            });
         }
 
         @JavascriptInterface
         public void cancelWrite() {
-            writeUri = null;
+            runOnUiThread(() -> finishWrite(false, "Abgebrochen."));
         }
     }
 
@@ -405,6 +572,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        if (writeDialog != null) {
+            finishWrite(false, "Abgebrochen: Die App wurde in den Hintergrund gelegt.");
+        }
         writeUri = null;
         if (nfc != null) {
             try {
