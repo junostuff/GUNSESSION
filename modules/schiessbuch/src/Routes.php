@@ -14,7 +14,7 @@ final class Routes
     private const WEAPON_COLS = 'id::text AS id, label, manufacturer, model, caliber, kind, wbk_no';
     private const ENTRY_COLS = "e.id::text AS id, e.user_id::text AS user_id, to_char(e.shot_date, 'YYYY-MM-DD') AS shot_date, "
         . "to_char(e.time_from, 'HH24:MI') AS time_from, to_char(e.time_to, 'HH24:MI') AS time_to, e.activity, e.discipline, "
-        . 'e.weapon_id::text AS weapon_id, e.weapon_label, e.caliber, e.weapon_kind, e.shots, e.score, e.range_name, e.note, '
+        . 'COALESCE(e.weapon_id, e.club_weapon_id)::text AS weapon_id, e.weapon_label, e.caliber, e.weapon_kind, e.shots, e.score, e.range_name, e.note, '
         . 'e.status, e.reject_reason, e.confirmed_at';
 
     public static function register(ScopedRouter $r): void
@@ -70,6 +70,39 @@ final class Routes
 
     /* ---------- Waffen ---------- */
 
+    /** Ist das Modul Vereinswaffen in diesem Verein installiert? */
+    public static function hasClubWeapons(): bool
+    {
+        $v = Db::pdo()->query("SELECT to_regclass('vw_weapons')::text")->fetchColumn();
+        return is_string($v) && $v !== '';
+    }
+
+    /**
+     * Sucht eine Waffe für einen Eintrag: erst unter den eigenen Waffen, dann unter den verfügbaren Vereinswaffen.
+     * Ergebnis: [Bezeichnung, Kaliber, Art, ID der eigenen Waffe oder null, ID der Vereinswaffe oder null].
+     *
+     * @return array{0:string,1:string,2:string,3:?string,4:?string}|null
+     */
+    public static function lookupWeapon(string $id, string $userId): ?array
+    {
+        $pdo = Db::pdo();
+        $st = $pdo->prepare('SELECT label, caliber, kind FROM sb_weapons WHERE id = CAST(:i AS uuid) AND user_id = CAST(:u AS uuid)');
+        $st->execute([':i' => $id, ':u' => $userId]);
+        $w = $st->fetch();
+        if ($w) {
+            return [$w['label'], $w['caliber'], $w['kind'], $id, null];
+        }
+        if (self::hasClubWeapons()) {
+            $st = $pdo->prepare("SELECT label, caliber, kind FROM vw_weapons WHERE id = CAST(:i AS uuid) AND status = 'available'");
+            $st->execute([':i' => $id]);
+            $w = $st->fetch();
+            if ($w) {
+                return ['Vereinswaffe: ' . $w['label'], $w['caliber'], $w['kind'], null, $id];
+            }
+        }
+        return null;
+    }
+
     private static function weaponData(Request $req): array
     {
         $kind = $req->str('kind', 1, 10);
@@ -91,7 +124,13 @@ final class Routes
         $r->add('GET', '/weapons', static function (Request $req): array {
             $st = Db::pdo()->prepare('SELECT ' . Routes::WEAPON_COLS . ' FROM sb_weapons WHERE user_id = CAST(:u AS uuid) ORDER BY label');
             $st->execute([':u' => $req->user['id']]);
-            return $st->fetchAll();
+            $rows = $st->fetchAll();
+            if (self::hasClubWeapons()) {
+                $club = Db::pdo()->query("SELECT id::text AS id, 'Vereinswaffe: ' || label AS label, manufacturer, model, caliber, kind, "
+                    . "'Vereinswaffe' AS wbk_no FROM vw_weapons WHERE status = 'available' ORDER BY label");
+                $rows = array_merge($rows, $club->fetchAll());
+            }
+            return $rows;
         });
 
         $r->add('POST', '/weapons', static function (Request $req): never {
@@ -167,15 +206,13 @@ final class Routes
             Http::error(422, 'validation_error', 'activity muss training oder competition sein');
         }
         $weaponId = $req->optStr('weapon_id', 36);
+        $clubId = null;
         if ($weaponId !== null) {
-            $weaponId = self::id($weaponId);
-            $st = Db::pdo()->prepare('SELECT label, caliber, kind FROM sb_weapons WHERE id = CAST(:i AS uuid) AND user_id = CAST(:u AS uuid)');
-            $st->execute([':i' => $weaponId, ':u' => $req->user['id']]);
-            $w = $st->fetch();
-            if (!$w) {
+            $found = self::lookupWeapon(self::id($weaponId), $req->user['id']);
+            if ($found === null) {
                 Http::error(422, 'validation_error', 'Waffe nicht gefunden');
             }
-            [$label, $caliber, $kind] = [$w['label'], $w['caliber'], $w['kind']];
+            [$label, $caliber, $kind, $weaponId, $clubId] = $found;
         } else {
             $label = $req->str('weapon_label', 1, 80);
             $caliber = $req->str('caliber', 1, 30);
@@ -191,6 +228,7 @@ final class Routes
             ':act' => $activity,
             ':disc' => $req->str('discipline', 1, 120),
             ':wid' => $weaponId,
+            ':cwid' => $clubId,
             ':wl' => $label,
             ':cal' => $caliber,
             ':wk' => $kind,
@@ -226,9 +264,9 @@ final class Routes
 
         $r->add('POST', '/entries', static function (Request $req): never {
             $data = self::entryData($req);
-            $st = Db::pdo()->prepare('INSERT INTO sb_entries(user_id, shot_date, time_from, time_to, activity, discipline, weapon_id, '
+            $st = Db::pdo()->prepare('INSERT INTO sb_entries(user_id, shot_date, time_from, time_to, activity, discipline, weapon_id, club_weapon_id, '
                 . 'weapon_label, caliber, weapon_kind, shots, score, range_name, note) VALUES (CAST(:u AS uuid), CAST(:date AS date), '
-                . 'CAST(:tf AS time), CAST(:tt AS time), :act, :disc, CAST(:wid AS uuid), :wl, :cal, :wk, :shots, :score, :range, :note) '
+                . 'CAST(:tf AS time), CAST(:tt AS time), :act, :disc, CAST(:wid AS uuid), CAST(:cwid AS uuid), :wl, :cal, :wk, :shots, :score, :range, :note) '
                 . 'RETURNING id::text AS id');
             $st->execute([':u' => $req->user['id']] + $data);
             $id = (string)$st->fetchColumn();
@@ -240,7 +278,8 @@ final class Routes
             $id = self::id($p['id']);
             $data = self::entryData($req);
             $st = Db::pdo()->prepare('UPDATE sb_entries SET shot_date = CAST(:date AS date), time_from = CAST(:tf AS time), '
-                . 'time_to = CAST(:tt AS time), activity = :act, discipline = :disc, weapon_id = CAST(:wid AS uuid), weapon_label = :wl, '
+                . 'time_to = CAST(:tt AS time), activity = :act, discipline = :disc, weapon_id = CAST(:wid AS uuid), '
+                . 'club_weapon_id = CAST(:cwid AS uuid), weapon_label = :wl, '
                 . "caliber = :cal, weapon_kind = :wk, shots = :shots, score = :score, range_name = :range, note = :note, status = 'pending', "
                 . 'reject_reason = NULL, confirmed_by = NULL, confirmed_at = NULL, updated_at = now() '
                 . "WHERE id = CAST(:i AS uuid) AND user_id = CAST(:u AS uuid) AND status IN ('pending', 'rejected') RETURNING id");
