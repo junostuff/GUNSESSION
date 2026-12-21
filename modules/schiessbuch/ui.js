@@ -10,9 +10,12 @@
   let standSession = null;
   let showPast = false;
   let catalogAssoc = null;
+  let prefill = null;
 
   const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   const fmtDate = (s) => s.split("-").reverse().join(".");
+  const hhmm = (iso) => { const d = new Date(iso); return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); };
+  const localDate = (iso) => { const d = new Date(iso); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
   const badge = (st) => h("span", { class: "badge " + (st === "confirmed" ? "active" : st === "rejected" ? "disabled" : "pending") }, ST[st]);
   const select = (name, id, options, value) => h("select", { name, id },
     options.map(([v, t]) => h("option", Object.assign({ value: v }, v === value ? { selected: true } : {}), t)));
@@ -144,6 +147,8 @@
     const [weapons, sum, entries] = await Promise.all([
       api("GET", BASE + "weapons"), api("GET", BASE + "summary"), api("GET", BASE + "entries")]);
     const e = editing;
+    const pf = e ? null : prefill;
+    prefill = null;
     const out = h("div", {});
 
     const wOpts = weapons.map((w) => [w.id, w.label + " (" + w.caliber + ")"]).concat([["", "Andere Waffe …"]]);
@@ -181,12 +186,12 @@
         await viewBook(c);
       } catch (err) { out.replaceChildren(msgBox(err.message, false)); }
     } },
-      ...field("Datum", "shot_date", "date", { required: true, max: today(), value: e ? e.shot_date : today() }),
-      ...field("Von (optional)", "time_from", "time", { value: (e && e.time_from) || "" }),
-      ...field("Bis (optional)", "time_to", "time", { value: (e && e.time_to) || "" }),
+      ...field("Datum", "shot_date", "date", { required: true, max: today(), value: e ? e.shot_date : (pf ? pf.date : today()) }),
+      ...field("Von (optional)", "time_from", "time", { value: (e && e.time_from) || (pf ? pf.from : "") }),
+      ...field("Bis (optional)", "time_to", "time", { value: (e && e.time_to) || (pf ? pf.to : "") }),
       h("label", { for: "activity" }, "Art"),
       select("activity", "activity", Object.entries(ACT), e ? e.activity : "training"),
-      ...field("Schießstand", "range_name", "text", { required: true, maxlength: 120, value: e ? e.range_name : SB.state.club.club_name }),
+      ...field("Schießstand", "range_name", "text", { required: true, maxlength: 120, value: e ? e.range_name : (pf ? pf.range : SB.state.club.club_name) }),
       h("label", { for: "weapon_id" }, "Waffe"), wSel, other,
       picker.el,
       ...field("Schusszahl", "shots", "number", { required: true, min: 0, max: 10000, value: e ? e.shots : "" }),
@@ -427,6 +432,129 @@
         h("tbody", {}, trs))) : h("p", { class: "muted" }, "Noch niemand eingecheckt.")));
   }
 
+  /* ---------- Stand, Bahnen und NFC ---------- */
+  window.SBNfc = (token) => {
+    sessionStorage.setItem("sb_lane", token);
+    if (location.hash === "#/stand") {
+      const m = document.querySelector("main");
+      if (m) viewLanes(m).catch(() => {});
+    } else {
+      location.hash = "#/stand";
+    }
+  };
+  setTimeout(() => { if (sessionStorage.getItem("sb_lane")) location.hash = "#/stand"; }, 0);
+
+  async function viewLanes(c) {
+    const staff = SB.isStaff();
+    const admin = SB.isAdmin();
+    const out = h("div", {});
+    const tok = sessionStorage.getItem("sb_lane");
+    sessionStorage.removeItem("sb_lane");
+    const [ranges, mine, live] = await Promise.all([
+      api("GET", BASE + "ranges" + (admin ? "?tags=1" : "")),
+      api("GET", BASE + "occupancy/mine"),
+      staff ? api("GET", BASE + "occupancy/live") : Promise.resolve([]),
+    ]);
+    let scanned = null;
+    if (tok) {
+      try { scanned = await api("GET", BASE + "lanes/by-tag/" + tok); }
+      catch (err) { out.replaceChildren(msgBox(err.message, false)); }
+    }
+    const reload = () => viewLanes(c);
+    const act = async (fn) => {
+      try { await fn(); await reload(); }
+      catch (err) { out.replaceChildren(msgBox(err.message, false)); }
+    };
+    const checkin = (lane) => act(() => api("POST", BASE + "lanes/" + lane.id + "/checkin"));
+    const checkout = async (open) => {
+      try {
+        const r = await api("POST", BASE + "occupancy/" + open.id + "/checkout");
+        prefill = { date: localDate(r.started_at), from: hhmm(r.started_at), to: hhmm(r.ended_at), range: r.range_name };
+        editing = null;
+        location.hash = "#/book";
+      } catch (err) { out.replaceChildren(msgBox(err.message, false)); }
+    };
+    const writeTag = (r, l) => {
+      if (!window.SBApp || !window.SBApp.hasNfc()) {
+        out.replaceChildren(msgBox("Tags lassen sich nur in der Android-App mit NFC beschreiben.", false));
+        return;
+      }
+      window.SBNfcWritten = (ok, msg) => out.replaceChildren(msgBox(ok ? "Tag beschrieben: " + r.name + ", Bahn " + l.label + "." : msg, ok));
+      out.replaceChildren(msgBox("Bitte jetzt das Tag an die Rückseite des Handys halten …", true));
+      window.SBApp.writeTag("schiessbuch://lane/" + l.token);
+    };
+
+    const parts = [out];
+    if (scanned) {
+      const here = mine.open && mine.open.lane_id === scanned.lane.id;
+      parts.push(h("div", { class: "card" }, h("h2", {}, "Bahn " + scanned.lane.label + " – " + scanned.lane.range_name),
+        here ? h("button", { onclick: () => checkout(mine.open) }, "Abmelden und Eintrag anlegen")
+          : scanned.occupied ? h("p", { class: "muted" }, "Diese Bahn ist gerade belegt.")
+            : h("button", { onclick: () => checkin(scanned.lane) }, "Hier anmelden")));
+    }
+    if (mine.open) {
+      parts.push(h("div", { class: "card" }, h("h2", {}, "Mein Platz"),
+        h("p", {}, "Du bist an Bahn " + mine.open.lane_label + " (" + mine.open.range_name + ") seit " + hhmm(mine.open.started_at) + " Uhr angemeldet."),
+        h("button", { onclick: () => checkout(mine.open) }, "Abmelden und Eintrag anlegen")));
+    }
+    if (staff) {
+      parts.push(h("div", { class: "card" }, h("h2", {}, "Aktuell am Stand"),
+        live.length ? h("div", { class: "scroll" }, h("table", {},
+          h("thead", {}, h("tr", {}, ["Mitglied", "Stand", "Bahn", "Seit", ""].map((x) => h("th", {}, x)))),
+          h("tbody", {}, live.map((o) => h("tr", {},
+            h("td", {}, o.member + (o.member_no ? " (" + o.member_no + ")" : "")), h("td", {}, o.range_name),
+            h("td", {}, o.lane_label), h("td", {}, hhmm(o.started_at)),
+            h("td", { class: "actions" }, h("button", { class: "small secondary",
+              onclick: () => act(() => api("POST", BASE + "occupancy/" + o.id + "/checkout")) }, "Beenden"))))))))
+          : h("p", { class: "muted" }, "Niemand angemeldet."),
+        h("button", { class: "secondary small", onclick: reload }, "Aktualisieren")));
+    }
+
+    for (const r of ranges) {
+      const rows = r.lanes.map((l) => {
+        const status = l.mine ? h("span", { class: "badge active" }, "Du")
+          : l.occupied ? h("span", { class: "badge pending" }, staff && l.occupant ? l.occupant : "Belegt")
+            : h("span", { class: "muted" }, l.active ? "Frei" : "Ausgeblendet");
+        const btns = [];
+        if (l.active && l.mine) btns.push(h("button", { class: "small", onclick: () => checkout(mine.open) }, "Abmelden"));
+        else if (l.active && !l.occupied) btns.push(h("button", { class: "small", onclick: () => checkin(l) }, "Anmelden"));
+        if (admin) {
+          btns.push(h("button", { class: "small secondary", onclick: () => writeTag(r, l) }, "Tag beschreiben"));
+          btns.push(h("button", { class: "small secondary", onclick: () => {
+            if (confirm("Neue Tag-Kennung für Bahn " + l.label + " erzeugen? Bereits beschriebene Tags werden ungültig.")) act(() => api("POST", BASE + "lanes/" + l.id + "/token"));
+          } }, "Tag erneuern"));
+          btns.push(h("button", { class: "small secondary", onclick: () => act(() => api("PUT", BASE + "lanes/" + l.id, { active: !l.active })) }, l.active ? "Ausblenden" : "Einblenden"));
+        }
+        return h("tr", {}, h("td", {}, "Bahn " + l.label), h("td", {}, status), h("td", { class: "actions" }, btns));
+      });
+      const laneForm = h("form", { onsubmit: (e) => {
+        e.preventDefault();
+        const f = new FormData(e.target);
+        act(() => api("POST", BASE + "ranges/" + r.id + "/lanes", { label: f.get("label") }));
+      } },
+        ...field("Neue Bahn (z. B. 1 oder 25 m links)", "lane_" + r.id, "text", { name: "label", required: true, maxlength: 40 }),
+        h("button", { type: "submit", class: "small" }, "Bahn anlegen"),
+        h("button", { type: "button", class: "small secondary", onclick: () => act(() => api("PUT", BASE + "ranges/" + r.id, { active: !r.active })) },
+          r.active ? "Stand ausblenden" : "Stand einblenden"));
+      parts.push(h("div", { class: "card" }, h("h2", {}, r.name + (r.active ? "" : " (ausgeblendet)")),
+        r.note ? h("p", { class: "muted" }, r.note) : null,
+        r.lanes.length ? h("div", { class: "scroll" }, h("table", {}, h("tbody", {}, rows))) : h("p", { class: "muted" }, "Keine Bahnen angelegt."),
+        admin ? laneForm : null));
+    }
+    if (!ranges.length) parts.push(h("div", { class: "card" }, h("p", { class: "muted" }, "Es sind noch keine Stände angelegt.")));
+    if (admin) {
+      parts.push(h("div", { class: "card" }, h("h2", {}, "Neuer Stand"), h("form", { onsubmit: (e) => {
+        e.preventDefault();
+        const f = new FormData(e.target);
+        act(() => api("POST", BASE + "ranges", { name: f.get("name"), note: f.get("note") || null }));
+      } },
+        ...field("Name (z. B. 25-m-Stand)", "range_new_name", "text", { name: "name", required: true, maxlength: 80 }),
+        ...field("Notiz (optional)", "range_new_note", "text", { name: "note", maxlength: 200 }),
+        h("button", { type: "submit" }, "Stand anlegen"))));
+    }
+    c.replaceChildren(...parts);
+  }
+
   /* ---------- Disziplinkatalog (nur Betreiber) ---------- */
   async function viewCatalog(c) {
     cache.assocs = null;
@@ -565,6 +693,7 @@
   }
 
   SB.register({ path: "/sessions", label: "Termine", role: "user", view: (c) => { standSession = null; return viewSessions(c); } });
+  SB.register({ path: "/stand", label: "Stand", role: "user", view: viewLanes });
   SB.register({ path: "/book", label: "Schießbuch", role: "user", view: viewBook });
   SB.register({ path: "/weapons", label: "Waffen", role: "user", view: viewWeapons });
   SB.register({ path: "/import", label: "CSV-Import", role: "admin", view: viewImport });

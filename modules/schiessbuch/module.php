@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 use Schiessbuch\Mod\Book\Disciplines;
 use Schiessbuch\Mod\Book\Import;
+use Schiessbuch\Mod\Book\Ranges;
 use Schiessbuch\Mod\Book\Report;
 use Schiessbuch\Mod\Book\Routes;
 use Schiessbuch\Mod\Book\Sessions;
@@ -13,6 +14,7 @@ require_once __DIR__ . '/src/Report.php';
 require_once __DIR__ . '/src/Sessions.php';
 require_once __DIR__ . '/src/Import.php';
 require_once __DIR__ . '/src/Disciplines.php';
+require_once __DIR__ . '/src/Ranges.php';
 
 return static function (ScopedRouter $r): void {
     Routes::register($r);
@@ -20,4 +22,5 @@ return static function (ScopedRouter $r): void {
     Sessions::register($r);
     Import::register($r);
     Disciplines::register($r);
+    Ranges::register($r);
 };

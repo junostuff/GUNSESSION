@@ -3,10 +3,17 @@ package de.verein.schiessbuch;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
+import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.nfc.NdefMessage;
+import android.nfc.NdefRecord;
+import android.nfc.NfcAdapter;
+import android.nfc.Tag;
+import android.nfc.tech.Ndef;
+import android.nfc.tech.NdefFormatable;
 import android.os.Bundle;
 import android.os.Environment;
 import android.text.InputType;
@@ -15,6 +22,7 @@ import android.view.Menu;
 import android.view.MenuItem;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -26,23 +34,31 @@ import android.webkit.WebViewClient;
 import android.widget.EditText;
 import android.widget.Toast;
 
-/** Schlanke Hülle um die Weboberfläche. Die Server-Adresse wird beim ersten Start abgefragt. */
+import org.json.JSONObject;
+
+/** Hülle um die Weboberfläche mit NFC: Tags mit schiessbuch://lane/&lt;Kennung&gt; lesen und beschreiben. */
 public class MainActivity extends Activity {
     private static final int REQ_FILE = 1;
     private static final int REQ_MENU_RELOAD = 1;
     private static final int REQ_MENU_SERVER = 2;
+    private static final String LANE_URI = "schiessbuch://lane/[0-9a-f]{32}";
 
     private WebView web;
     private String baseUrl;
     private ValueCallback<Uri[]> filePicker;
+    private NfcAdapter nfc;
+    private String pendingTag;
+    private volatile String writeUri;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        nfc = NfcAdapter.getDefaultAdapter(this);
         web = new WebView(this);
         setContentView(web, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         configure();
         baseUrl = prefs().getString("url", null);
+        handleIntent(getIntent());
         if (baseUrl == null) {
             askUrl(false);
         } else {
@@ -101,6 +117,136 @@ public class MainActivity extends Activity {
         b.show();
     }
 
+    /* ---------- NFC ---------- */
+
+    private String laneToken(Tag tag, Intent intent) {
+        Uri u = intent.getData();
+        if (u == null && tag != null) {
+            Ndef ndef = Ndef.get(tag);
+            NdefMessage m = ndef == null ? null : ndef.getCachedNdefMessage();
+            if (m != null) {
+                for (NdefRecord r : m.getRecords()) {
+                    Uri x = r.toUri();
+                    if (x != null && "schiessbuch".equals(x.getScheme())) {
+                        u = x;
+                        break;
+                    }
+                }
+            }
+        }
+        if (u == null || !"schiessbuch".equals(u.getScheme()) || !"lane".equals(u.getHost())) {
+            return null;
+        }
+        String t = u.getLastPathSegment();
+        return t != null && t.matches("[0-9a-f]{32}") ? t : null;
+    }
+
+    private String writeNdef(Tag tag, String uri) {
+        try {
+            NdefMessage msg = new NdefMessage(new NdefRecord[] {
+                    NdefRecord.createUri(uri), NdefRecord.createApplicationRecord(getPackageName()) });
+            Ndef ndef = Ndef.get(tag);
+            if (ndef != null) {
+                ndef.connect();
+                try {
+                    if (!ndef.isWritable()) {
+                        return "Das Tag ist schreibgeschützt.";
+                    }
+                    if (ndef.getMaxSize() < msg.toByteArray().length) {
+                        return "Das Tag ist zu klein.";
+                    }
+                    ndef.writeNdefMessage(msg);
+                } finally {
+                    ndef.close();
+                }
+                return null;
+            }
+            NdefFormatable f = NdefFormatable.get(tag);
+            if (f == null) {
+                return "Dieses Tag lässt sich nicht beschreiben.";
+            }
+            f.connect();
+            try {
+                f.format(msg);
+            } finally {
+                f.close();
+            }
+            return null;
+        } catch (Exception e) {
+            return "Schreiben fehlgeschlagen: " + e.getMessage();
+        }
+    }
+
+    private void reportWrite(boolean ok, String msg) {
+        final String js = "window.SBNfcWritten && window.SBNfcWritten(" + ok + "," + JSONObject.quote(msg == null ? "" : msg) + ")";
+        runOnUiThread(() -> web.evaluateJavascript(js, null));
+    }
+
+    private void handleIntent(Intent i) {
+        if (i == null) {
+            return;
+        }
+        String act = i.getAction();
+        if (!Intent.ACTION_VIEW.equals(act) && !NfcAdapter.ACTION_NDEF_DISCOVERED.equals(act)
+                && !NfcAdapter.ACTION_TECH_DISCOVERED.equals(act) && !NfcAdapter.ACTION_TAG_DISCOVERED.equals(act)) {
+            return;
+        }
+        Tag tag = i.getParcelableExtra(NfcAdapter.EXTRA_TAG);
+        String uri = writeUri;
+        if (uri != null && tag != null) {
+            writeUri = null;
+            String err = writeNdef(tag, uri);
+            reportWrite(err == null, err);
+            return;
+        }
+        String token = laneToken(tag, i);
+        if (token != null) {
+            pendingTag = token;
+            injectPending();
+        }
+    }
+
+    private void injectPending() {
+        String url = web.getUrl();
+        if (pendingTag == null || url == null || baseUrl == null || !url.startsWith(baseUrl)) {
+            return;
+        }
+        String t = pendingTag;
+        pendingTag = null;
+        web.evaluateJavascript("(function(){try{sessionStorage.setItem('sb_lane','" + t + "');if(window.SBNfc)window.SBNfc('" + t + "');}catch(e){}})()", null);
+    }
+
+    /** Schmale Schnittstelle für die Weboberfläche (nur für die eingestellte Server-Adresse erreichbar). */
+    private class Bridge {
+        @JavascriptInterface
+        public boolean hasNfc() {
+            return nfc != null;
+        }
+
+        @JavascriptInterface
+        public boolean nfcEnabled() {
+            return nfc != null && nfc.isEnabled();
+        }
+
+        @JavascriptInterface
+        public void writeTag(String uri) {
+            if (uri == null || !uri.matches(LANE_URI)) {
+                reportWrite(false, "Ungültige Tag-Kennung");
+                return;
+            }
+            if (nfc == null || !nfc.isEnabled()) {
+                reportWrite(false, "NFC ist ausgeschaltet. Bitte in den Android-Einstellungen einschalten.");
+                return;
+            }
+            writeUri = uri;
+        }
+
+        @JavascriptInterface
+        public void cancelWrite() {
+            writeUri = null;
+        }
+    }
+
     private void configure() {
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -113,6 +259,8 @@ public class MainActivity extends Activity {
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
         cm.setAcceptThirdPartyCookies(web, false);
+
+        web.addJavascriptInterface(new Bridge(), "SBApp");
 
         web.setWebViewClient(new WebViewClient() {
             @Override
@@ -127,9 +275,9 @@ public class MainActivity extends Activity {
                     return true;
                 }
                 String scheme = u.getScheme();
-                boolean web = "http".equals(scheme) || "https".equals(scheme);
+                boolean isWeb = "http".equals(scheme) || "https".equals(scheme);
                 String host = baseUrl == null ? null : Uri.parse(baseUrl).getHost();
-                if (web && host != null && host.equalsIgnoreCase(u.getHost())) {
+                if (isWeb && host != null && host.equalsIgnoreCase(u.getHost())) {
                     return false;
                 }
                 try {
@@ -138,6 +286,11 @@ public class MainActivity extends Activity {
                     Toast.makeText(MainActivity.this, "Kein Programm zum Öffnen gefunden", Toast.LENGTH_SHORT).show();
                 }
                 return true;
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                injectPending();
             }
 
             @Override
@@ -198,6 +351,13 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIntent(intent);
+    }
+
+    @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_FILE && filePicker != null) {
@@ -229,8 +389,30 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (nfc != null && nfc.isEnabled()) {
+            PendingIntent pi = PendingIntent.getActivity(this, 0,
+                    new Intent(this, getClass()).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_MUTABLE);
+            try {
+                nfc.enableForegroundDispatch(this, pi, null, null);
+            } catch (Exception ignored) {
+                // ohne Vorrang weiterarbeiten
+            }
+        }
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
+        writeUri = null;
+        if (nfc != null) {
+            try {
+                nfc.disableForegroundDispatch(this);
+            } catch (Exception ignored) {
+                // schon deaktiviert
+            }
+        }
         CookieManager.getInstance().flush();
     }
 
