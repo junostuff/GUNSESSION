@@ -2,6 +2,8 @@ plugins {
     id 'com.android.application'
 }
 
+def runNumber = Integer.parseInt(System.getenv('GITHUB_RUN_NUMBER') ?: '1')
+
 android {
     namespace 'de.verein.schiessbuch'
     compileSdk 34
@@ -10,7 +12,7 @@ android {
         applicationId 'de.verein.schiessbuch'
         minSdk 24
         targetSdk 34
-        versionCode (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
+        versionCode runNumber
         versionName '1.0'
     }
 
