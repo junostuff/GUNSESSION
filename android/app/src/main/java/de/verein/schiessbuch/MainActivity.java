@@ -12,6 +12,7 @@ import android.nfc.NdefMessage;
 import android.nfc.NdefRecord;
 import android.nfc.NfcAdapter;
 import android.nfc.Tag;
+import android.nfc.tech.MifareUltralight;
 import android.nfc.tech.Ndef;
 import android.nfc.tech.NdefFormatable;
 import android.os.Bundle;
@@ -155,6 +156,59 @@ public class MainActivity extends Activity {
         return t != null && t.matches("[0-9a-f]{32}") ? t : null;
     }
 
+    private static String errText(Exception e) {
+        String m = e.getMessage();
+        return e.getClass().getSimpleName() + (m == null || m.isEmpty() ? "" : ": " + m);
+    }
+
+    /** Schreibt eine NDEF-Nachricht direkt auf die Speicherseiten eines NTAG/Ultralight-Tags (ohne vorhandene NDEF-Struktur). */
+    private String writeUltralight(Tag tag, byte[] ndef) {
+        MifareUltralight mu = MifareUltralight.get(tag);
+        if (mu == null) {
+            return "Kein NTAG/Ultralight-Tag.";
+        }
+        try {
+            mu.connect();
+            try {
+                byte[] cc = mu.readPages(3);
+                int capacity;
+                if ((cc[0] & 0xff) == 0xE1) {
+                    capacity = (cc[2] & 0xff) * 8;
+                } else {
+                    mu.writePage(3, new byte[] {(byte) 0xE1, 0x10, 0x12, 0x00});
+                    capacity = 144;
+                }
+                if (ndef.length > 254) {
+                    return "Die Nachricht ist zu lang.";
+                }
+                int total = ndef.length + 3;
+                int padded = (total + 3) / 4 * 4;
+                if (padded > capacity) {
+                    return "Das Tag ist zu klein (" + capacity + " Byte, nötig " + padded + ").";
+                }
+                byte[] data = new byte[padded];
+                data[0] = 0x03;
+                data[1] = (byte) ndef.length;
+                System.arraycopy(ndef, 0, data, 2, ndef.length);
+                data[2 + ndef.length] = (byte) 0xFE;
+                for (int i = 0; i < padded / 4; i++) {
+                    byte[] page = new byte[4];
+                    System.arraycopy(data, i * 4, page, 0, 4);
+                    mu.writePage(4 + i, page);
+                }
+            } finally {
+                try {
+                    mu.close();
+                } catch (Exception ignored) {
+                    // schon geschlossen
+                }
+            }
+            return null;
+        } catch (Exception e) {
+            return "Direktes Schreiben fehlgeschlagen: " + errText(e);
+        }
+    }
+
     private String writeNdef(Tag tag, String uri) {
         try {
             NdefMessage msg = new NdefMessage(new NdefRecord[] {
@@ -175,19 +229,30 @@ public class MainActivity extends Activity {
                 }
                 return null;
             }
+            String rawErr = null;
+            if (MifareUltralight.get(tag) != null) {
+                rawErr = writeUltralight(tag, msg.toByteArray());
+                if (rawErr == null) {
+                    return null;
+                }
+            }
             NdefFormatable f = NdefFormatable.get(tag);
             if (f == null) {
-                return "Dieses Tag lässt sich nicht beschreiben.";
+                return rawErr != null ? rawErr : "Dieses Tag lässt sich nicht beschreiben.";
             }
-            f.connect();
             try {
-                f.format(msg);
-            } finally {
-                f.close();
+                f.connect();
+                try {
+                    f.format(msg);
+                } finally {
+                    f.close();
+                }
+            } catch (Exception e) {
+                return (rawErr != null ? rawErr + " " : "") + "Formatieren fehlgeschlagen: " + errText(e);
             }
             return null;
         } catch (Exception e) {
-            return "Schreiben fehlgeschlagen: " + e.getMessage();
+            return "Schreiben fehlgeschlagen: " + errText(e);
         }
     }
 
