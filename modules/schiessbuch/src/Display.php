@@ -21,19 +21,21 @@ final class Display
 <meta name="robots" content="noindex,nofollow">
 <title>Standübersicht</title>
 <style>
-html,body{margin:0;height:100%;background:#10161c;color:#fff;font-family:system-ui,Segoe UI,Roboto,sans-serif}
-body{display:flex;flex-direction:column;padding:2.5vmin;box-sizing:border-box}
-header{font-size:4.5vmin;font-weight:700;margin-bottom:2.5vmin}
-#c{flex:1;display:flex;flex-direction:column;gap:3vmin;overflow:hidden}
-h2{margin:0 0 1.2vmin;font-size:3.6vmin;font-weight:600}
-.g{display:flex;flex-wrap:wrap;gap:1.5vmin}
-.t{min-width:17vmin;padding:2.4vmin 3vmin;border-radius:1.5vmin;text-align:center}
-.t b{display:block;font-size:5vmin}
-.t span{font-size:3vmin}
+:root{--s:40px}
+html,body{margin:0;height:100%;overflow:hidden;background:#10161c;color:#fff;font-family:system-ui,Segoe UI,Roboto,sans-serif}
+body{display:flex;flex-direction:column;padding:1.5vmin;box-sizing:border-box}
+header{font-size:3.5vmin;font-weight:700;margin-bottom:1vmin}
+#c{flex:1;min-height:0;display:flex;flex-wrap:wrap;align-content:flex-start;gap:calc(var(--s)*.5) calc(var(--s)*.8);overflow:hidden}
+section{display:flex;flex-direction:column;max-width:100%}
+h2{margin:0 0 calc(var(--s)*.25);font-size:calc(var(--s)*.7);font-weight:600}
+.g{display:flex;flex-wrap:wrap;gap:calc(var(--s)*.25)}
+.t{min-width:calc(var(--s)*3);padding:calc(var(--s)*.4) calc(var(--s)*.5);border-radius:calc(var(--s)*.25);text-align:center;box-sizing:border-box}
+.t b{display:block;font-size:calc(var(--s)*.9)}
+.t span{font-size:calc(var(--s)*.55)}
 .free{background:#1e7d3a}
 .busy{background:#b3261e}
 .blocked{background:#6b6f76}
-footer{display:flex;flex-wrap:wrap;gap:3vmin;font-size:2.6vmin;margin-top:2vmin;opacity:.9}
+footer{display:flex;flex-wrap:wrap;gap:3vmin;font-size:2.2vmin;margin-top:.8vmin;opacity:.9}
 #e{color:#ffb74d}
 </style>
 </head>
@@ -45,8 +47,18 @@ footer{display:flex;flex-wrap:wrap;gap:3vmin;font-size:2.6vmin;margin-top:2vmin;
 (function () {
   var url = location.pathname.replace(/\/page$/, "");
   var T = { free: "Frei", busy: "In Benutzung", blocked: "Gesperrt" };
+  var root = document.documentElement;
   var c = document.getElementById("c"), e = document.getElementById("e"), u = document.getElementById("u");
   function el(t, cl, tx) { var n = document.createElement(t); if (cl) n.className = cl; if (tx !== undefined) n.textContent = tx; return n; }
+  function fit() {
+    var lo = 8, hi = Math.max(16, Math.min(window.innerWidth, window.innerHeight) / 12), i, m;
+    for (i = 0; i < 14; i++) {
+      m = (lo + hi) / 2;
+      root.style.setProperty("--s", m + "px");
+      if (c.scrollHeight <= c.clientHeight + 1 && c.scrollWidth <= c.clientWidth + 1) lo = m; else hi = m;
+    }
+    root.style.setProperty("--s", lo + "px");
+  }
   function draw(d) {
     var f = document.createDocumentFragment();
     d.ranges.forEach(function (r) {
@@ -62,6 +74,7 @@ footer{display:flex;flex-wrap:wrap;gap:3vmin;font-size:2.6vmin;margin-top:2vmin;
     });
     if (!d.ranges.length) f.appendChild(el("p", "", "Keine Bahnen eingerichtet."));
     c.replaceChildren(f);
+    fit();
   }
   function load() {
     fetch(url, { cache: "no-store" })
@@ -73,8 +86,13 @@ footer{display:flex;flex-wrap:wrap;gap:3vmin;font-size:2.6vmin;margin-top:2vmin;
       })
       .catch(function () { e.textContent = "Verbindung unterbrochen, Anzeige evtl. veraltet"; });
   }
+  var rt;
+  window.addEventListener("resize", function () { clearTimeout(rt); rt = setTimeout(fit, 150); });
   load();
   setInterval(load, 10000);
+  setInterval(function () {
+    fetch(location.href, { cache: "no-store" }).then(function (r) { if (r.ok) location.reload(); }).catch(function () {});
+  }, 60000);
 })();
 </script>
 </body>
