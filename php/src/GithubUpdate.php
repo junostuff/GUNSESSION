@@ -7,12 +7,14 @@ use FilesystemIterator;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use RuntimeException;
+use Throwable;
 use ZipArchive;
 
 /**
  * Update und Modulauswahl direkt aus dem GitHub-Repository. Es gibt keine Signaturprüfung: Vertraut wird TLS und dem Repo.
  * Im Mehrmandanten-Betrieb installiert jeder Verein seine Module selbst; der Update-Stand wird je Verein geführt,
- * das Kern-Update bleibt dem Betreiber-Mandanten vorbehalten.
+ * das Kern-Update bleibt dem Betreiber-Mandanten vorbehalten. Der Betreiber kann den Zweig (Kanal) wechseln;
+ * ist die Version im Zweig älter als die installierte, ist das ein Downgrade, das ausdrücklich bestätigt werden muss.
  */
 final class GithubUpdate
 {
@@ -34,6 +36,19 @@ final class GithubUpdate
             throw new PackageException('UPDATE_GITHUB_BRANCH ist ungültig');
         }
         return $b;
+    }
+
+    /** Zweig nur für diese Anfrage wählen (Betreiber und Einzelbetrieb). Ungültige Werte werden ignoriert. */
+    private static function useChannel(mixed $c): ?string
+    {
+        if (!is_string($c) || !in_array($c, Channel::ALL, true)) {
+            return null;
+        }
+        if (Tenancy::enabled() && !Tenancy::isPlatform()) {
+            return null;
+        }
+        Env::override('UPDATE_GITHUB_BRANCH', $c);
+        return $c;
     }
 
     private static function stateFile(): string
@@ -75,7 +90,7 @@ final class GithubUpdate
         ]]);
         $data = @file_get_contents('https://api.github.com/repos/' . self::repo() . '/tarball/' . self::branch(), false, $ctx);
         if ($data === false || $data === '' || strlen($data) > self::MAX_TGZ) {
-            throw new PackageException('GitHub ist nicht erreichbar oder das Repository ist nicht öffentlich');
+            throw new PackageException('GitHub ist nicht erreichbar, das Repository ist nicht öffentlich oder der Zweig ' . self::branch() . ' existiert nicht');
         }
         file_put_contents($tgz, $data);
         unset($data);
@@ -126,7 +141,10 @@ final class GithubUpdate
         return $a . '.' . $b . '.' . ($c + 1);
     }
 
-    /** Vergleicht das Repo mit dem installierten Stand. */
+    /**
+     * Vergleicht das Repo mit dem installierten Stand. core.direction: upgrade (Repo neuer), downgrade (Repo älter,
+     * dann ist nur downgrade_to gesetzt), rebuild (gleiche Version, anderer Code) oder current.
+     */
     private static function plan(Updater $u, string $src): array
     {
         $state = self::state();
@@ -137,10 +155,18 @@ final class GithubUpdate
         $cur = $u->currentVersion();
         $coreHash = self::treeHash($src, ['php', 'web', 'migrations']);
         $target = null;
-        if (version_compare($repoV, $cur, '>')) {
+        $down = null;
+        $dir = 'current';
+        $cmp = version_compare($repoV, $cur);
+        if ($cmp > 0) {
             $target = $repoV;
+            $dir = 'upgrade';
+        } elseif ($cmp < 0) {
+            $down = $repoV;
+            $dir = 'downgrade';
         } elseif (($state['core'] ?? '') !== $coreHash) {
             $target = self::bump($cur);
+            $dir = 'rebuild';
         }
 
         $installed = [];
@@ -148,12 +174,12 @@ final class GithubUpdate
             $installed[$m['key']] = $m;
         }
         $mods = [];
-        foreach (glob($src . '/modules/*', GLOB_ONLYDIR) ?: [] as $dir) {
-            $key = basename($dir);
-            if (!preg_match('/^[a-z][a-z0-9_]{1,30}$/', $key) || !is_file($dir . '/module.php')) {
+        foreach (glob($src . '/modules/*', GLOB_ONLYDIR) ?: [] as $dirM) {
+            $key = basename($dirM);
+            if (!preg_match('/^[a-z][a-z0-9_]{1,30}$/', $key) || !is_file($dirM . '/module.php')) {
                 continue;
             }
-            $hash = self::treeHash($dir, ['']);
+            $hash = self::treeHash($dirM, ['']);
             $inst = $installed[$key] ?? null;
             if ($inst === null) {
                 $status = 'new';
@@ -168,7 +194,7 @@ final class GithubUpdate
             $mods[$key] = ['key' => $key, 'installed' => $inst['version'] ?? null, 'status' => $status, 'target' => $t, 'hash' => $hash];
         }
         return [
-            'core' => ['installed' => $cur, 'available' => $repoV, 'target' => $target, 'hash' => $coreHash],
+            'core' => ['installed' => $cur, 'available' => $repoV, 'target' => $target, 'downgrade_to' => $down, 'direction' => $dir, 'hash' => $coreHash],
             'modules' => $mods,
         ];
     }
@@ -237,7 +263,7 @@ final class GithubUpdate
             'module' => $module,
             'target_version' => $version,
             'state' => 'verified',
-            'message' => 'Aus GitHub-Repository ' . self::repo() . ' (ohne Signaturprüfung)',
+            'message' => 'Aus GitHub-Repository ' . self::repo() . ', Zweig ' . self::branch() . ' (ohne Signaturprüfung)',
             'started_at' => date('c'),
             'finished_at' => null,
             'actor' => $actor,
@@ -267,6 +293,7 @@ final class GithubUpdate
     public static function register(Router $r): void
     {
         $r->add('GET', '/system/repo', static function (Request $req): array {
+            self::useChannel($req->query['channel'] ?? null);
             $u = new Updater();
             $src = self::fetch($u);
             try {
@@ -277,6 +304,8 @@ final class GithubUpdate
             unset($p['core']['hash']);
             if (Tenancy::enabled() && !Tenancy::isPlatform()) {
                 $p['core']['target'] = null;
+                $p['core']['downgrade_to'] = null;
+                $p['core']['direction'] = 'current';
             }
             return [
                 'repo' => self::repo(),
@@ -290,11 +319,21 @@ final class GithubUpdate
         }, 'admin');
 
         $r->add('POST', '/system/repo/core', static function (Request $req): never {
+            $ch = self::useChannel($req->json()['channel'] ?? null);
             $u = new Updater();
             $src = self::fetch($u);
+            $down = false;
             try {
                 $p = self::plan($u, $src);
                 $target = $p['core']['target'];
+                if ($target === null && $p['core']['downgrade_to'] !== null) {
+                    if (($req->json()['downgrade'] ?? false) !== true) {
+                        throw new PackageException('Der Zweig ' . self::branch() . ' enthält die ältere Version ' . $p['core']['downgrade_to']
+                            . '. Ein Downgrade muss ausdrücklich bestätigt werden.', 409);
+                    }
+                    $target = $p['core']['downgrade_to'];
+                    $down = true;
+                }
                 if ($target === null) {
                     throw new PackageException('Der Kern ist bereits aktuell', 409);
                 }
@@ -302,14 +341,22 @@ final class GithubUpdate
             } finally {
                 Packages::rrmdir($src);
             }
-            Audit::log($req->user['id'], 'repo_update_core', 'system', $job['id'], ['version' => $target]);
+            Audit::log($req->user['id'], 'repo_update_core', 'system', $job['id'], ['version' => $target, 'downgrade' => $down, 'branch' => self::branch()]);
             Http::send(202, self::view($job));
             $hash = $p['core']['hash'];
-            self::afterResponse(static function () use ($u, $job, $hash): void {
+            self::afterResponse(static function () use ($u, $job, $hash, $ch): void {
                 $u->apply($job['id']);
                 $j = $u->load($job['id']);
                 if (($j['state'] ?? '') === 'done') {
                     self::saveState('core', null, $hash);
+                    if ($ch !== null) {
+                        try {
+                            Env::set('UPDATE_CHANNEL', $ch);
+                            Env::set('UPDATE_GITHUB_BRANCH', $ch);
+                        } catch (Throwable $e) {
+                            error_log('Update-Kanal nicht speicherbar: ' . $e->getMessage());
+                        }
+                    }
                 }
             });
             exit;
