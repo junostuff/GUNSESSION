@@ -5,6 +5,7 @@ use Schiessbuch\AccountRoutes;
 use Schiessbuch\Channel;
 use Schiessbuch\CoreRoutes;
 use Schiessbuch\Env;
+use Schiessbuch\GastRoutes;
 use Schiessbuch\GithubUpdate;
 use Schiessbuch\Http;
 use Schiessbuch\Modules;
@@ -19,7 +20,7 @@ use Schiessbuch\Theme;
 use Schiessbuch\Updater;
 
 $src = __DIR__ . '/../src/';
-foreach (['Support', 'Router', 'Auth', 'Packages', 'Updater', 'Modules', 'Routes', 'Account', 'GithubUpdate', 'Setup', 'Channel', 'License', 'Tenancy', 'Theme', 'Profile'] as $f) {
+foreach (['Support', 'Router', 'Auth', 'Packages', 'Updater', 'Modules', 'Routes', 'Account', 'GithubUpdate', 'Setup', 'Channel', 'License', 'Tenancy', 'Theme', 'Profile', 'Gast'] as $f) {
     require_once $src . $f . '.php';
 }
 
@@ -73,7 +74,7 @@ if (Updater::inMaintenance() && !($method === 'GET' && str_starts_with($path, '/
 }
 
 $router = new Router();
-// AccountRoutes zuerst: ersetzt den Passwortwechsel aus CoreRoutes (erste passende Route gewinnt).
+// AccountRoutes zuerst: ersetzt den Passwortwechsel aus CoreRoutes (die erste passende Route gewinnt).
 AccountRoutes::register($router);
 CoreRoutes::register($router);
 SystemRoutes::register($router);
@@ -83,6 +84,7 @@ Setup::register($router);
 Tenancy::register($router);
 Theme::register($router);
 ProfileRoutes::register($router);
+GastRoutes::register($router);
 
 // Oberflächen-Skripte der aktiven Module (ui.js im Modulordner), von der Weboberfläche nach der Anmeldung geladen.
 $router->add('GET', '/modules/ui', static function (Request $req): array {
