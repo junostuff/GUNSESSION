@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Schiessbuch\Mod\Termine;
 
+use DateTimeImmutable;
 use PDOException;
 use Schiessbuch\Audit;
 use Schiessbuch\Db;
@@ -13,12 +14,20 @@ use Schiessbuch\ScopedRouter;
 /**
  * Termine: Betreiber, Beauftragte und Schützen legen Termine an, alle Mitglieder sagen zu oder ab.
  * Ändern und Löschen dürfen der Ersteller sowie Beauftragte und Betreiber. Gastkonten legen keine Termine an.
+ * Serientermine (wöchentlich, monatlich, jährlich, Enddatum optional): Von einer Serie existiert immer nur der nächste anstehende
+ * Termin. Ist er vorbei, wird beim nächsten Aufruf der Liste der folgende angelegt. Zu- und Absagen hängen am einzelnen Termin
+ * und bleiben unter den vergangenen Terminen sichtbar.
  */
 final class Termine
 {
+    private const FREQ = ['weekly', 'monthly', 'yearly'];
+
     private const COLS = "e.id::text AS id, e.title, to_char(e.event_date, 'YYYY-MM-DD') AS event_date, "
         . "to_char(e.time_from, 'HH24:MI') AS time_from, to_char(e.time_to, 'HH24:MI') AS time_to, e.location, e.note, "
-        . "e.created_by::text AS created_by, u.first_name || ' ' || u.last_name AS author";
+        . "e.created_by::text AS created_by, u.first_name || ' ' || u.last_name AS author, "
+        . "e.series_id::text AS series_id, s.freq AS freq, to_char(s.until_date, 'YYYY-MM-DD') AS repeat_until";
+
+    private const FROM = 'tm_events e LEFT JOIN users u ON u.id = e.created_by LEFT JOIN tm_series s ON s.id = e.series_id';
 
     private static function id(string $s): string
     {
@@ -50,6 +59,9 @@ final class Termine
     private static function time(Request $req, string $key): ?string
     {
         $t = $req->optStr($key, 5);
+        if ($t === '') {
+            $t = null;
+        }
         if ($t !== null && !preg_match('/^([01][0-9]|2[0-3]):[0-5][0-9]$/', $t)) {
             Http::error(422, 'validation_error', $key . ' muss eine Uhrzeit (HH:MM) sein');
         }
@@ -77,9 +89,34 @@ final class Termine
         ];
     }
 
+    /** Wiederholung aus der Anfrage: [Muster oder null, Enddatum oder null]. */
+    private static function rule(Request $req, string $date, ?string $keep = null): array
+    {
+        $f = $req->optStr('repeat', 10);
+        if ($f === null || $f === '') {
+            $f = $keep;
+        }
+        if ($f !== null && !in_array($f, self::FREQ, true)) {
+            Http::error(422, 'validation_error', 'repeat muss weekly, monthly oder yearly sein');
+        }
+        $u = $req->optStr('repeat_until', 10);
+        if ($u === '') {
+            $u = null;
+        }
+        if ($u !== null) {
+            if (!self::validDate($u)) {
+                Http::error(422, 'validation_error', 'repeat_until ist kein gültiges Datum');
+            }
+            if ($u < $date) {
+                Http::error(422, 'validation_error', 'Das Enddatum liegt vor dem Termin.');
+            }
+        }
+        return [$f, $u];
+    }
+
     private static function event(string $id): array
     {
-        $st = Db::pdo()->prepare('SELECT ' . self::COLS . ' FROM tm_events e LEFT JOIN users u ON u.id = e.created_by WHERE e.id = CAST(:i AS uuid)');
+        $st = Db::pdo()->prepare('SELECT ' . self::COLS . ' FROM ' . self::FROM . ' WHERE e.id = CAST(:i AS uuid)');
         $st->execute([':i' => $id]);
         $e = $st->fetch();
         if (!$e) {
@@ -102,6 +139,73 @@ final class Termine
         return $e;
     }
 
+    /** n-tes Vorkommen ab dem Starttag. Monatsende wird abgeschnitten (31. Januar -> 28. Februar). */
+    private static function occurrence(string $start, string $freq, int $n): string
+    {
+        $s = new DateTimeImmutable($start);
+        if ($freq === 'weekly') {
+            return $s->modify('+' . (7 * $n) . ' days')->format('Y-m-d');
+        }
+        $months = $freq === 'monthly' ? $n : 12 * $n;
+        $m0 = (int)$s->format('n') - 1 + $months;
+        $y = (int)$s->format('Y') + intdiv($m0, 12);
+        $m = $m0 % 12 + 1;
+        $last = (int)(new DateTimeImmutable(sprintf('%04d-%02d-01', $y, $m)))->format('t');
+        return sprintf('%04d-%02d-%02d', $y, $m, min((int)$s->format('j'), $last));
+    }
+
+    /** Erstes Vorkommen am oder nach $from, ohne ausgelassene Tage und nicht nach dem Enddatum. */
+    private static function nextDate(array $s, string $from): ?string
+    {
+        $skip = ($s['skip'] ?? '') === '' ? [] : explode(',', (string)$s['skip']);
+        $n = 0;
+        $diff = (int)(new DateTimeImmutable($from))->diff(new DateTimeImmutable($s['start_date']))->format('%r%a');
+        if ($diff < 0) {
+            $per = ['weekly' => 7, 'monthly' => 31, 'yearly' => 366][$s['freq']];
+            $n = max(0, intdiv(-$diff, $per) - 1);
+        }
+        for ($i = 0; $i < 5000; $i++, $n++) {
+            $d = self::occurrence($s['start_date'], $s['freq'], $n);
+            if ($s['until_date'] !== null && $d > $s['until_date']) {
+                return null;
+            }
+            if ($d >= $from && !in_array($d, $skip, true)) {
+                return $d;
+            }
+        }
+        return null;
+    }
+
+    private static function insertEvent(array $d, ?string $seriesId, ?string $userId): string
+    {
+        $st = Db::pdo()->prepare('INSERT INTO tm_events(title, event_date, time_from, time_to, location, note, created_by, series_id) '
+            . 'VALUES (:t, CAST(:d AS date), CAST(:f AS time), CAST(:o AS time), :l, :n, CAST(:u AS uuid), CAST(:s AS uuid)) '
+            . 'ON CONFLICT (series_id, event_date) WHERE series_id IS NOT NULL DO NOTHING RETURNING id::text AS id');
+        $st->execute($d + [':u' => $userId, ':s' => $seriesId]);
+        return (string)$st->fetchColumn();
+    }
+
+    /** Legt für jede Serie ohne kommenden Termin den nächsten an. */
+    public static function ensure(): void
+    {
+        $today = date('Y-m-d');
+        $st = Db::pdo()->prepare("SELECT s.id::text AS id, s.title, to_char(s.start_date, 'YYYY-MM-DD') AS start_date, "
+            . "to_char(s.time_from, 'HH24:MI') AS time_from, to_char(s.time_to, 'HH24:MI') AS time_to, s.location, s.note, s.freq, "
+            . "to_char(s.until_date, 'YYYY-MM-DD') AS until_date, "
+            . "array_to_string(ARRAY(SELECT to_char(x, 'YYYY-MM-DD') FROM unnest(s.skip_dates) x), ',') AS skip, s.created_by::text AS created_by "
+            . 'FROM tm_series s WHERE (s.until_date IS NULL OR s.until_date >= CAST(:d AS date)) '
+            . 'AND NOT EXISTS (SELECT 1 FROM tm_events e WHERE e.series_id = s.id AND e.event_date >= CAST(:d AS date))');
+        $st->execute([':d' => $today]);
+        foreach ($st->fetchAll() as $s) {
+            $d = self::nextDate($s, $today);
+            if ($d === null) {
+                continue;
+            }
+            self::insertEvent([':t' => $s['title'], ':d' => $d, ':f' => $s['time_from'], ':o' => $s['time_to'], ':l' => $s['location'], ':n' => $s['note']],
+                $s['id'], $s['created_by']);
+        }
+    }
+
     public static function register(ScopedRouter $r): void
     {
         $r->add('GET', '/ui.js', static function (Request $req): never {
@@ -114,10 +218,11 @@ final class Termine
         // Kommende Termine (heute und später) oder mit scope=past die vergangenen.
         $r->add('GET', '/events', static function (Request $req): array {
             $past = ($req->query['scope'] ?? '') === 'past';
+            self::ensure();
             $sql = 'SELECT ' . self::COLS . ", (SELECT count(*) FROM tm_rsvp r WHERE r.event_id = e.id AND r.response = 'yes') AS yes_count, "
                 . "(SELECT count(*) FROM tm_rsvp r WHERE r.event_id = e.id AND r.response = 'no') AS no_count, "
                 . 'm.response AS my_response, m.comment AS my_comment '
-                . 'FROM tm_events e LEFT JOIN users u ON u.id = e.created_by '
+                . 'FROM ' . self::FROM . ' '
                 . 'LEFT JOIN tm_rsvp m ON m.event_id = e.id AND m.user_id = CAST(:u AS uuid) '
                 . 'WHERE e.event_date ' . ($past ? '<' : '>=') . ' CAST(:d AS date) '
                 . 'ORDER BY e.event_date ' . ($past ? 'DESC' : 'ASC') . ', e.time_from NULLS FIRST LIMIT 100';
@@ -140,28 +245,99 @@ final class Termine
             if (self::isGuest($req->user['id'])) {
                 Http::error(403, 'forbidden', 'Gäste können keine Termine anlegen.');
             }
-            $st = Db::pdo()->prepare('INSERT INTO tm_events(title, event_date, time_from, time_to, location, note, created_by) '
-                . 'VALUES (:t, CAST(:d AS date), CAST(:f AS time), CAST(:o AS time), :l, :n, CAST(:u AS uuid)) RETURNING id::text AS id');
-            $st->execute(self::data($req) + [':u' => $req->user['id']]);
-            $id = (string)$st->fetchColumn();
-            Audit::log($req->user['id'], 'event_create', 'tm_event', $id);
+            $d = self::data($req);
+            [$freq, $until] = self::rule($req, $d[':d']);
+            $pdo = Db::pdo();
+            if ($freq === null) {
+                $id = self::insertEvent($d, null, $req->user['id']);
+            } else {
+                $pdo->beginTransaction();
+                try {
+                    $st = $pdo->prepare('INSERT INTO tm_series(title, start_date, time_from, time_to, location, note, freq, until_date, created_by) '
+                        . 'VALUES (:t, CAST(:d AS date), CAST(:f AS time), CAST(:o AS time), :l, :n, :q, CAST(:e AS date), CAST(:u AS uuid)) RETURNING id::text AS id');
+                    $st->execute($d + [':q' => $freq, ':e' => $until, ':u' => $req->user['id']]);
+                    $sid = (string)$st->fetchColumn();
+                    $id = self::insertEvent($d, $sid, $req->user['id']);
+                    $pdo->commit();
+                } catch (\Throwable $x) {
+                    $pdo->rollBack();
+                    throw $x;
+                }
+                self::ensure();
+            }
+            Audit::log($req->user['id'], 'event_create', 'tm_event', $id, $freq !== null ? ['repeat' => $freq] : null);
             Http::json(201, ['id' => $id]);
         });
 
+        // scope=this (Standard): nur dieser Termin. scope=series: Vorlage der Serie und alle kommenden Termine (nur für anstehende Termine).
         $r->add('PUT', '/events/{id}', static function (Request $req, array $p): ?array {
             $id = self::id($p['id']);
-            self::editable($req, $id);
-            $st = Db::pdo()->prepare('UPDATE tm_events SET title = :t, event_date = CAST(:d AS date), time_from = CAST(:f AS time), '
+            $e = self::editable($req, $id);
+            $d = self::data($req);
+            $scope = (string)($req->json()['scope'] ?? 'this');
+            $pdo = Db::pdo();
+            if ($e['series_id'] !== null && $scope === 'series') {
+                if ($e['event_date'] < date('Y-m-d')) {
+                    Http::error(409, 'conflict', 'Vergangene Termine lassen sich nur einzeln ändern.');
+                }
+                [$freq, $until] = self::rule($req, $d[':d'], (string)$e['freq']);
+                $start = $d[':d'] !== $e['event_date'] ? $d[':d'] : null;
+                $pdo->beginTransaction();
+                try {
+                    $pdo->prepare('UPDATE tm_series SET title = :t, time_from = CAST(:f AS time), time_to = CAST(:o AS time), location = :l, note = :n, '
+                        . 'freq = :q, until_date = CAST(:e AS date), start_date = COALESCE(CAST(:s AS date), start_date), updated_at = now() WHERE id = CAST(:i AS uuid)')
+                        ->execute([':t' => $d[':t'], ':f' => $d[':f'], ':o' => $d[':o'], ':l' => $d[':l'], ':n' => $d[':n'],
+                            ':q' => $freq, ':e' => $until, ':s' => $start, ':i' => $e['series_id']]);
+                    $pdo->prepare('UPDATE tm_events SET title = :t, time_from = CAST(:f AS time), time_to = CAST(:o AS time), location = :l, note = :n, updated_at = now() '
+                        . 'WHERE series_id = CAST(:i AS uuid) AND event_date >= CAST(:today AS date)')
+                        ->execute([':t' => $d[':t'], ':f' => $d[':f'], ':o' => $d[':o'], ':l' => $d[':l'], ':n' => $d[':n'],
+                            ':i' => $e['series_id'], ':today' => date('Y-m-d')]);
+                    if ($start !== null) {
+                        $pdo->prepare('UPDATE tm_events SET event_date = CAST(:d AS date) WHERE id = CAST(:i AS uuid)')->execute([':d' => $start, ':i' => $id]);
+                    }
+                    $pdo->commit();
+                } catch (\Throwable $x) {
+                    $pdo->rollBack();
+                    throw $x;
+                }
+                Audit::log($req->user['id'], 'event_update', 'tm_event', $id, ['scope' => 'series']);
+                return null;
+            }
+            $st = $pdo->prepare('UPDATE tm_events SET title = :t, event_date = CAST(:d AS date), time_from = CAST(:f AS time), '
                 . 'time_to = CAST(:o AS time), location = :l, note = :n, updated_at = now() WHERE id = CAST(:i AS uuid)');
-            $st->execute(self::data($req) + [':i' => $id]);
+            $st->execute($d + [':i' => $id]);
             Audit::log($req->user['id'], 'event_update', 'tm_event', $id);
             return null;
         });
 
+        // scope=this (Standard): nur dieser Termin. Bei anstehenden Serienterminen entfällt er, die Serie läuft weiter.
+        // scope=series: Serie beenden, dieser und alle kommenden Termine werden gelöscht, vergangene bleiben.
         $r->add('DELETE', '/events/{id}', static function (Request $req, array $p): ?array {
             $id = self::id($p['id']);
-            self::editable($req, $id);
-            Db::pdo()->prepare('DELETE FROM tm_events WHERE id = CAST(:i AS uuid)')->execute([':i' => $id]);
+            $e = self::editable($req, $id);
+            $scope = (string)($req->query['scope'] ?? 'this');
+            $pdo = Db::pdo();
+            $today = date('Y-m-d');
+            if ($e['series_id'] !== null && $scope === 'series') {
+                $pdo->beginTransaction();
+                try {
+                    $pdo->prepare('DELETE FROM tm_events WHERE series_id = CAST(:s AS uuid) AND event_date >= CAST(:d AS date)')
+                        ->execute([':s' => $e['series_id'], ':d' => $today]);
+                    $pdo->prepare('UPDATE tm_series SET until_date = CAST(:y AS date), updated_at = now() WHERE id = CAST(:s AS uuid)')
+                        ->execute([':y' => date('Y-m-d', strtotime('-1 day')), ':s' => $e['series_id']]);
+                    $pdo->commit();
+                } catch (\Throwable $x) {
+                    $pdo->rollBack();
+                    throw $x;
+                }
+                Audit::log($req->user['id'], 'event_delete', 'tm_event', $id, ['scope' => 'series']);
+                return null;
+            }
+            if ($e['series_id'] !== null && $e['event_date'] >= $today) {
+                $pdo->prepare('UPDATE tm_series SET skip_dates = array_append(skip_dates, CAST(:d AS date)), updated_at = now() WHERE id = CAST(:s AS uuid)')
+                    ->execute([':d' => $e['event_date'], ':s' => $e['series_id']]);
+            }
+            $pdo->prepare('DELETE FROM tm_events WHERE id = CAST(:i AS uuid)')->execute([':i' => $id]);
             Audit::log($req->user['id'], 'event_delete', 'tm_event', $id);
             return null;
         });
