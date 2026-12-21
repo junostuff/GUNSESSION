@@ -8,6 +8,7 @@ use Schiessbuch\Env;
 use Schiessbuch\GithubUpdate;
 use Schiessbuch\Http;
 use Schiessbuch\Modules;
+use Schiessbuch\ProfileRoutes;
 use Schiessbuch\Request;
 use Schiessbuch\Router;
 use Schiessbuch\ScopedRouter;
@@ -18,7 +19,7 @@ use Schiessbuch\Theme;
 use Schiessbuch\Updater;
 
 $src = __DIR__ . '/../src/';
-foreach (['Support', 'Router', 'Auth', 'Packages', 'Updater', 'Modules', 'Routes', 'Account', 'GithubUpdate', 'Setup', 'Channel', 'License', 'Tenancy', 'Theme'] as $f) {
+foreach (['Support', 'Router', 'Auth', 'Packages', 'Updater', 'Modules', 'Routes', 'Account', 'GithubUpdate', 'Setup', 'Channel', 'License', 'Tenancy', 'Theme', 'Profile'] as $f) {
     require_once $src . $f . '.php';
 }
 
@@ -81,6 +82,7 @@ Channel::register($router);
 Setup::register($router);
 Tenancy::register($router);
 Theme::register($router);
+ProfileRoutes::register($router);
 
 // Oberflächen-Skripte der aktiven Module (ui.js im Modulordner), von der Weboberfläche nach der Anmeldung geladen.
 $router->add('GET', '/modules/ui', static function (Request $req): array {
