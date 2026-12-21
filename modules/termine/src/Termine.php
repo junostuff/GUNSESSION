@@ -16,7 +16,7 @@ use Schiessbuch\ScopedRouter;
  * Ändern und Löschen dürfen der Ersteller sowie Beauftragte und Betreiber. Gastkonten legen keine Termine an.
  * Serientermine (wöchentlich, monatlich, jährlich, Enddatum optional): Von einer Serie existiert immer nur der nächste anstehende
  * Termin. Ist er vorbei, wird beim nächsten Aufruf der Liste der folgende angelegt. Zu- und Absagen hängen am einzelnen Termin
- * und bleiben unter den vergangenen Terminen sichtbar.
+ * und bleiben unter den vergangenen Terminen sichtbar. Eine Serie lässt sich bis zu einem Datum aussetzen (paused_until).
  */
 final class Termine
 {
@@ -25,7 +25,8 @@ final class Termine
     private const COLS = "e.id::text AS id, e.title, to_char(e.event_date, 'YYYY-MM-DD') AS event_date, "
         . "to_char(e.time_from, 'HH24:MI') AS time_from, to_char(e.time_to, 'HH24:MI') AS time_to, e.location, e.note, "
         . "e.created_by::text AS created_by, u.first_name || ' ' || u.last_name AS author, "
-        . "e.series_id::text AS series_id, s.freq AS freq, to_char(s.until_date, 'YYYY-MM-DD') AS repeat_until";
+        . "e.series_id::text AS series_id, s.freq AS freq, to_char(s.until_date, 'YYYY-MM-DD') AS repeat_until, "
+        . "to_char(s.paused_until, 'YYYY-MM-DD') AS paused_until";
 
     private const FROM = 'tm_events e LEFT JOIN users u ON u.id = e.created_by LEFT JOIN tm_series s ON s.id = e.series_id';
 
@@ -185,19 +186,23 @@ final class Termine
         return (string)$st->fetchColumn();
     }
 
-    /** Legt für jede Serie ohne kommenden Termin den nächsten an. */
+    /** Legt für jede Serie ohne kommenden Termin den nächsten an, bei einer Pause erst nach deren Ende. */
     public static function ensure(): void
     {
         $today = date('Y-m-d');
         $st = Db::pdo()->prepare("SELECT s.id::text AS id, s.title, to_char(s.start_date, 'YYYY-MM-DD') AS start_date, "
             . "to_char(s.time_from, 'HH24:MI') AS time_from, to_char(s.time_to, 'HH24:MI') AS time_to, s.location, s.note, s.freq, "
-            . "to_char(s.until_date, 'YYYY-MM-DD') AS until_date, "
+            . "to_char(s.until_date, 'YYYY-MM-DD') AS until_date, to_char(s.paused_until, 'YYYY-MM-DD') AS paused_until, "
             . "array_to_string(ARRAY(SELECT to_char(x, 'YYYY-MM-DD') FROM unnest(s.skip_dates) x), ',') AS skip, s.created_by::text AS created_by "
             . 'FROM tm_series s WHERE (s.until_date IS NULL OR s.until_date >= CAST(:d AS date)) '
             . 'AND NOT EXISTS (SELECT 1 FROM tm_events e WHERE e.series_id = s.id AND e.event_date >= CAST(:d AS date))');
         $st->execute([':d' => $today]);
         foreach ($st->fetchAll() as $s) {
-            $d = self::nextDate($s, $today);
+            $from = $today;
+            if ($s['paused_until'] !== null && $s['paused_until'] >= $from) {
+                $from = date('Y-m-d', strtotime($s['paused_until'] . ' +1 day'));
+            }
+            $d = self::nextDate($s, $from);
             if ($d === null) {
                 continue;
             }
@@ -307,6 +312,35 @@ final class Termine
                 . 'time_to = CAST(:o AS time), location = :l, note = :n, updated_at = now() WHERE id = CAST(:i AS uuid)');
             $st->execute($d + [':i' => $id]);
             Audit::log($req->user['id'], 'event_update', 'tm_event', $id);
+            return null;
+        });
+
+        // Serie bis einschließlich $until aussetzen: Termine bis dahin entfallen, der nächste folgt danach.
+        $r->add('POST', '/events/{id}/pause', static function (Request $req, array $p): ?array {
+            $id = self::id($p['id']);
+            $e = self::editable($req, $id);
+            if ($e['series_id'] === null) {
+                Http::error(409, 'conflict', 'Nur Serientermine lassen sich aussetzen.');
+            }
+            $until = $req->str('until', 10, 10);
+            $today = date('Y-m-d');
+            if (!self::validDate($until) || $until < $today) {
+                Http::error(422, 'validation_error', 'until muss ein gültiges Datum ab heute sein');
+            }
+            $pdo = Db::pdo();
+            $pdo->beginTransaction();
+            try {
+                $pdo->prepare('UPDATE tm_series SET paused_until = CAST(:u AS date), updated_at = now() WHERE id = CAST(:s AS uuid)')
+                    ->execute([':u' => $until, ':s' => $e['series_id']]);
+                $pdo->prepare('DELETE FROM tm_events WHERE series_id = CAST(:s AS uuid) AND event_date >= CAST(:d AS date) AND event_date <= CAST(:u AS date)')
+                    ->execute([':s' => $e['series_id'], ':d' => $today, ':u' => $until]);
+                $pdo->commit();
+            } catch (\Throwable $x) {
+                $pdo->rollBack();
+                throw $x;
+            }
+            self::ensure();
+            Audit::log($req->user['id'], 'event_pause', 'tm_event', $id, ['until' => $until]);
             return null;
         });
 

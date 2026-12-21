@@ -50,6 +50,17 @@
         await reload();
       } catch (err) { fail(err); }
     };
+    const pause = async () => {
+      const v = prompt("Bis wann soll die Serie „" + e.title + "“ ausgesetzt werden? Termine bis einschließlich diesem Tag entfallen (TT.MM.JJJJ):");
+      if (!v) return;
+      const m = v.trim().match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
+      const iso = m ? m[3] + "-" + pad(m[2]) + "-" + pad(m[1]) : (/^\d{4}-\d{2}-\d{2}$/.test(v.trim()) ? v.trim() : null);
+      if (!iso) { fail(new Error("Bitte das Datum als TT.MM.JJJJ eingeben.")); return; }
+      if (iso < today()) { fail(new Error("Das Datum darf nicht in der Vergangenheit liegen.")); return; }
+      if (!confirm("Alle Termine der Serie bis einschließlich " + dmy(iso) + " entfallen. Zu- und Absagen dazu gehen verloren. Fortfahren?")) return;
+      try { await api("POST", BASE + "events/" + e.id + "/pause", { until: iso }); await reload(); }
+      catch (err) { fail(err); }
+    };
 
     const mine = e.my_response
       ? h("span", { class: "badge " + (e.my_response === "yes" ? "active" : "disabled") }, e.my_response === "yes" ? "Du hast zugesagt" : "Du hast abgesagt")
@@ -64,11 +75,13 @@
     ];
     note.id = "note-" + e.id;
     const serial = !!e.series_id && !e.is_past;
+    const paused = e.series_id && e.paused_until && e.paused_until >= today();
 
     return h("div", { class: "card" },
       h("h2", {}, e.title, e.is_today ? [" ", h("span", { class: "badge pending" }, "Heute")] : null),
       h("p", {}, h("strong", {}, when(e))),
       e.series_id ? h("p", { class: "muted" }, "↻ Serie, " + (FREQ[e.freq] || "") + (e.repeat_until ? " bis " + dmy(e.repeat_until) : "")) : null,
+      paused ? h("p", { class: "muted" }, "⏸ Ausgesetzt bis " + dmy(e.paused_until)) : null,
       h("p", {}, "Ort: " + e.location),
       e.note ? h("p", { style: "white-space: pre-wrap" }, e.note) : null,
       h("p", { class: "muted" }, "Angelegt von " + (e.author || "–") + " · " + e.yes_count + " Zusagen · " + e.no_count + " Absagen"),
@@ -77,6 +90,7 @@
       h("div", { class: "btnrow" },
         h("button", { type: "button", class: "small secondary", onclick: showPeople }, "Teilnehmer"),
         e.can_edit ? h("button", { type: "button", class: "small secondary", onclick: () => { editing = e; reload(); window.scrollTo(0, 0); } }, "Bearbeiten") : null,
+        e.can_edit && serial ? h("button", { type: "button", class: "small secondary", onclick: pause }, "Serie aussetzen") : null,
         e.can_edit && serial ? h("button", { type: "button", class: "small secondary", onclick: () => del("this", "Nur den Termin am " + day(e.event_date) + " entfallen lassen? Zu- und Absagen gehen verloren, die Serie läuft danach weiter.") }, "Termin entfallen lassen") : null,
         e.can_edit && serial ? h("button", { type: "button", class: "small danger", onclick: () => del("series", "Serie „" + e.title + "“ beenden? Dieser und alle künftigen Termine werden gelöscht, vergangene bleiben sichtbar.") }, "Serie beenden") : null,
         e.can_edit && !serial ? h("button", { type: "button", class: "small danger", onclick: () => del(null, "Termin „" + e.title + "“ löschen? Zu- und Absagen gehen verloren.") }, "Löschen") : null),
