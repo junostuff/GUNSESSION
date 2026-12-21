@@ -10,8 +10,8 @@ use Throwable;
 
 /**
  * Update-Kanäle: Beta (Zweig beta), Release Candidate (Zweig rc), Approved (Zweig approved).
- * Betreiber (und Einzelbetrieb): Kanal in der .env, gilt für Kern und Betreiber-Module.
- * Verein im Mehrmandanten-Betrieb: eigener Kanal für die Module des Vereins (club_theme.update_channel), Standard ist der Kanal des Betreibers.
+ * Der Kanal steht in der .env des Betreibers und gilt für Kern und alle Module, auch die der Vereine.
+ * Vereine im Mehrmandanten-Betrieb können keinen eigenen Kanal wählen. Nur die oberste Verwaltung ändert ihn.
  */
 final class Channel
 {
@@ -28,21 +28,8 @@ final class Channel
         return in_array($c, self::ALL, true) ? (string)$c : 'approved';
     }
 
-    private static function clubChannel(): ?string
-    {
-        try {
-            $v = Db::pdo()->query('SELECT update_channel FROM club_theme WHERE id = 1')->fetchColumn();
-        } catch (Throwable) {
-            return null;
-        }
-        return is_string($v) && in_array($v, self::ALL, true) ? $v : null;
-    }
-
     public static function current(): string
     {
-        if (self::isClub()) {
-            return self::clubChannel() ?? self::operator();
-        }
         return self::operator();
     }
 
@@ -53,11 +40,11 @@ final class Channel
         Env::fallback('UPDATE_GITHUB_BRANCH', self::operator());
     }
 
-    /** Nach der Mandantenerkennung: Ein Verein nutzt für seine Module seinen eigenen Kanal. */
+    /** Nach der Mandantenerkennung: Ein Verein nutzt den Kanal des Betreibers. */
     public static function applyTenant(): void
     {
         if (self::isClub()) {
-            Env::override('UPDATE_GITHUB_BRANCH', self::current());
+            Env::override('UPDATE_GITHUB_BRANCH', self::operator());
         }
     }
 
@@ -113,14 +100,10 @@ final class Channel
                 Http::error(422, 'validation_error', 'channel muss beta, rc oder approved sein');
             }
             if (Tenancy::enabled() && !Tenancy::isPlatform()) {
-                Db::pdo()->prepare('INSERT INTO club_theme(id, update_channel) VALUES (1, :c) '
-                    . 'ON CONFLICT (id) DO UPDATE SET update_channel = EXCLUDED.update_channel, updated_at = now()')
-                    ->execute([':c' => $c]);
-                Env::override('UPDATE_GITHUB_BRANCH', $c);
-            } else {
-                Env::set('UPDATE_CHANNEL', $c);
-                Env::set('UPDATE_GITHUB_BRANCH', $c);
+                Http::error(403, 'forbidden', 'Der Update-Kanal wird in der obersten Verwaltung festgelegt.');
             }
+            Env::set('UPDATE_CHANNEL', $c);
+            Env::set('UPDATE_GITHUB_BRANCH', $c);
             Audit::log($req->user['id'], 'update_channel', 'system', null, ['channel' => $c]);
             return ['channel' => $c, 'branch' => $c];
         }, 'admin');

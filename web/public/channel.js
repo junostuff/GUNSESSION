@@ -1,5 +1,5 @@
 "use strict";
-/* Update-Kanal und Zweigwahl. Betreiber: Kern aus beta, rc oder approved installieren (auch Downgrade). Verein: Kanal für die eigenen Module. */
+/* Update-Kanal und Zweigwahl. Nur in der obersten Verwaltung sichtbar: Kern aus beta, rc oder approved installieren (auch Downgrade). Vereine sehen keinen Update-Kanal. */
 (function () {
   const NAMES = { beta: "Beta - neueste Entwicklung, nur zum Testen", rc: "Release Candidate - fertig, im Praxistest", approved: "Approved - freigegeben, für den Echtbetrieb" };
   const STEPS = { verified: "Vorbereitet", backup: "Datenbank-Backup", applying: "Dateien werden entpackt", migrating: "Datenbank wird migriert", health_check: "Funktionsprüfung" };
@@ -12,7 +12,6 @@
   function settingsCard(c, info) {
     const { h, api, msgBox } = window.SB;
     const out = h("div", {});
-    const club = info.scope === "club";
     const sel = h("select", { id: "update_channel" }, ...options(h, info));
     const save = async () => {
       try {
@@ -23,10 +22,8 @@
       }
     };
     return h("div", { class: "card" },
-      h("h2", {}, club ? "Update-Kanal" : "Standard-Kanal"),
-      h("p", { class: "muted" }, club
-        ? "Der Kanal gilt für die Module dieses Vereins. Standard ist der Kanal des Betreibers. Kern-Updates macht der Betreiber."
-        : "Der Kanal gilt für die Prüfung auf Updates und die Module des Betreiber-Bereichs. Den Kern aus einem anderen Zweig installierst du in der Karte darunter."),
+      h("h2", {}, "Standard-Kanal"),
+      h("p", { class: "muted" }, "Der Kanal gilt für die Prüfung auf Updates und die Module des Betreiber-Bereichs. Den Kern aus einem anderen Zweig installierst du in der Karte darunter."),
       h("label", { for: "update_channel" }, "Kanal"), sel, out,
       h("div", { class: "btnrow" }, h("button", { type: "button", onclick: save }, "Kanal speichern")));
   }
@@ -109,8 +106,9 @@
       await orig(c);
       let info;
       try { info = await window.SB.api("GET", "system/repo/channel"); } catch (e) { return; }
+      if (info.scope === "club") return;
       c.append(settingsCard(c, info));
-      if (info.scope !== "club") c.append(branchCard(c, info));
+      c.append(branchCard(c, info));
     };
   });
 })();
