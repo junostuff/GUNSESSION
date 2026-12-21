@@ -22,7 +22,10 @@ final class Routes
         $r->add('GET', '/ui.js', static function (Request $req): never {
             header('Content-Type: application/javascript; charset=utf-8');
             header('Cache-Control: no-cache');
-            readfile(dirname(__DIR__) . '/ui.js');
+            $js = (string)file_get_contents(dirname(__DIR__) . '/ui.js');
+            // Meine Waffen zeigt nur eigene Waffen: Vereinswaffen gibt es nur in den Auswahlfeldern von Eintrag und Check-in.
+            $js = (string)preg_replace('/(async function viewWeapons\(c\) \{\s*const weapons = await api\("GET", BASE \+ "weapons)"/', '${1}?own=1"', $js, 1);
+            echo $js;
             exit;
         }, null);
 
@@ -125,7 +128,7 @@ final class Routes
             $st = Db::pdo()->prepare('SELECT ' . Routes::WEAPON_COLS . ' FROM sb_weapons WHERE user_id = CAST(:u AS uuid) ORDER BY label');
             $st->execute([':u' => $req->user['id']]);
             $rows = $st->fetchAll();
-            if (self::hasClubWeapons()) {
+            if (($req->query['own'] ?? '') !== '1' && self::hasClubWeapons()) {
                 $club = Db::pdo()->query("SELECT id::text AS id, 'Vereinswaffe: ' || label AS label, manufacturer, model, caliber, kind, "
                     . "'Vereinswaffe' AS wbk_no FROM vw_weapons WHERE status = 'available' ORDER BY label");
                 $rows = array_merge($rows, $club->fetchAll());
