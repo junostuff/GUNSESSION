@@ -6,10 +6,11 @@ namespace Schiessbuch;
 use PDOException;
 
 /**
- * Gastbesuche zwischen Vereinen derselben Installation (TENANCY=multi).
- * Verein B stellt dem angemeldeten Schützen ein kurzes, einmaliges und signiertes Ticket aus.
- * Verein A löst es ein, legt ein Gastkonto an (Rolle Schütze, Zusatz im Nachnamen, kein Passwort-Login) und meldet ihn an.
- * Einträge entstehen und bleiben im Schema von Verein A. Verein verein B sieht sie nicht.
+ * Gastbesuche zwischen Vereinen derselben Installation (TENANCY=multi). Die Funktion ist immer an.
+ * Der Schütze scannt am Stand den Tag. Gehört er zu einem anderen Verein, stellt Verein B ein kurzes, einmaliges
+ * und signiertes Ticket aus. Verein A löst es ein, legt ein Gastkonto an (Rolle Schütze, Zusatz im Nachnamen,
+ * kein Passwort-Login) und meldet ihn an.
+ * Einträge entstehen und bleiben im Schema von Verein A. Verein B sieht sie nicht.
  * Ein unbekannter Tag wird über seine Kennung in den anderen Vereinen nachgeschlagen (resolve).
  */
 final class GastRoutes
@@ -17,11 +18,6 @@ final class GastRoutes
     private const TTL = 300;
     private const SLUG = '/^[a-z][a-z0-9]{1,30}$/';
     private const UUID = '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/';
-
-    private static function flag(mixed $v): bool
-    {
-        return $v === true || $v === 't';
-    }
 
     private static function key(): string
     {
@@ -98,22 +94,6 @@ final class GastRoutes
         }
     }
 
-    private static function enabled(): bool
-    {
-        return self::flag(Db::pdo()->query('SELECT enabled FROM gs_settings WHERE id = 1')->fetchColumn());
-    }
-
-    private static function acceptsGuests(array $tenant): bool
-    {
-        return (bool)self::inTenant($tenant, static function (): bool {
-            try {
-                return self::flag(Db::pdo()->query('SELECT enabled FROM gs_settings WHERE id = 1')->fetchColumn());
-            } catch (PDOException) {
-                return false;
-            }
-        });
-    }
-
     private static function isGuest(string $userId): bool
     {
         $st = Db::pdo()->prepare('SELECT 1 FROM gs_guests WHERE user_id = CAST(:u AS uuid)');
@@ -145,23 +125,12 @@ final class GastRoutes
             $g = $st->fetch();
             return [
                 'multi' => Tenancy::enabled(),
-                'enabled' => self::enabled(),
+                'enabled' => true,
                 'guest' => $g ? ['home_club' => $g['home_club']] : null,
             ];
         }, 'user');
 
-        $r->add('PUT', '/gast/settings', static function (Request $req): ?array {
-            $enabled = $req->json()['enabled'] ?? null;
-            if (!is_bool($enabled)) {
-                Http::error(422, 'validation_error', 'enabled muss true oder false sein');
-            }
-            Db::pdo()->prepare('UPDATE gs_settings SET enabled = CAST(:e AS boolean), updated_at = now() WHERE id = 1')
-                ->execute([':e' => $enabled ? 'true' : 'false']);
-            Audit::log($req->user['id'], $enabled ? 'guests_enable' : 'guests_disable', 'gs_settings', '1');
-            return null;
-        }, 'admin');
-
-        // Unbekannten Tag in den anderen Vereinen suchen, die Gäste zulassen.
+        // Unbekannten Tag in den anderen Vereinen suchen.
         $r->add('GET', '/gast/resolve/{token}', static function (Request $req, array $p): array {
             $cur = self::requireMulti();
             $uid = (string)$req->user['id'];
@@ -183,9 +152,6 @@ final class GastRoutes
                 $hit = self::inTenant($t, static function () use ($token): ?array {
                     try {
                         $pdo = Db::pdo();
-                        if (!self::flag($pdo->query('SELECT enabled FROM gs_settings WHERE id = 1')->fetchColumn())) {
-                            return null;
-                        }
                         $st = $pdo->prepare('SELECT l.label, r.name AS range_name FROM sb_lanes l JOIN sb_ranges r ON r.id = l.range_id '
                             . 'WHERE l.tag_token = :t AND l.active AND r.active');
                         $st->execute([':t' => $token]);
@@ -220,9 +186,8 @@ final class GastRoutes
             $host = (string)preg_replace('#^https?://#i', '', trim($req->str('host', 3, 253)));
             $host = Tenancy::normalizeHost(explode('/', $host)[0]);
             $target = self::lookup('host', $host);
-            if ($target === null || $target['status'] !== 'active' || $target['is_platform'] || $target['slug'] === $cur['slug']
-                || !self::acceptsGuests($target)) {
-                Http::error(404, 'not_found', 'Dieser Verein wurde nicht gefunden oder nimmt keine Gäste an.');
+            if ($target === null || $target['status'] !== 'active' || $target['is_platform'] || $target['slug'] === $cur['slug']) {
+                Http::error(404, 'not_found', 'Dieser Verein wurde nicht gefunden.');
             }
             $lane = $req->optStr('lane', 32);
             if ($lane !== null && !preg_match('/^[0-9a-f]{32}$/', $lane)) {
@@ -267,9 +232,6 @@ final class GastRoutes
         }
         if (($p['tgt'] ?? '') !== $cur['slug'] || (int)($p['exp'] ?? 0) < time()) {
             self::page(400, 'Das Ticket ist abgelaufen oder gilt für einen anderen Verein.');
-        }
-        if (!self::enabled()) {
-            self::page(403, 'Dieser Verein nimmt zurzeit keine Gäste an.');
         }
         $st = Db::pdo()->prepare('INSERT INTO gs_used(nonce) VALUES (:n) ON CONFLICT DO NOTHING RETURNING nonce');
         $st->execute([':n' => $p['n']]);
