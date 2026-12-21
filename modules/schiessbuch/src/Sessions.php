@@ -114,15 +114,13 @@ final class Sessions
                 Http::error(422, 'validation_error', 'activity muss training oder competition sein');
             }
             $weaponId = $req->optStr('weapon_id', 36);
+            $clubId = null;
             if ($weaponId !== null) {
-                $weaponId = self::id($weaponId);
-                $w = $pdo->prepare('SELECT label, caliber, kind FROM sb_weapons WHERE id = CAST(:i AS uuid) AND user_id = CAST(:u AS uuid)');
-                $w->execute([':i' => $weaponId, ':u' => $req->user['id']]);
-                $row = $w->fetch();
-                if (!$row) {
+                $found = Routes::lookupWeapon(self::id($weaponId), $req->user['id']);
+                if ($found === null) {
                     Http::error(422, 'validation_error', 'Waffe nicht gefunden');
                 }
-                [$label, $caliber, $kind] = [$row['label'], $row['caliber'], $row['kind']];
+                [$label, $caliber, $kind, $weaponId, $clubId] = $found;
             } else {
                 $label = $req->str('weapon_label', 1, 80);
                 $caliber = $req->str('caliber', 1, 30);
@@ -132,13 +130,13 @@ final class Sessions
                 }
             }
             try {
-                $ins = $pdo->prepare('INSERT INTO sb_entries(user_id, shot_date, time_from, time_to, activity, discipline, weapon_id, '
+                $ins = $pdo->prepare('INSERT INTO sb_entries(user_id, shot_date, time_from, time_to, activity, discipline, weapon_id, club_weapon_id, '
                     . 'weapon_label, caliber, weapon_kind, shots, score, range_name, note, session_id) '
-                    . 'VALUES (CAST(:u AS uuid), CAST(:d AS date), CAST(:f AS time), CAST(:t AS time), :act, :disc, CAST(:wid AS uuid), '
+                    . 'VALUES (CAST(:u AS uuid), CAST(:d AS date), CAST(:f AS time), CAST(:t AS time), :act, :disc, CAST(:wid AS uuid), CAST(:cwid AS uuid), '
                     . ':wl, :cal, :wk, :shots, :score, :range, :note, CAST(:sid AS uuid)) RETURNING id::text AS id');
                 $ins->execute([
                     ':u' => $req->user['id'], ':d' => $s['session_date'], ':f' => $s['time_from'], ':t' => $s['time_to'],
-                    ':act' => $activity, ':disc' => $req->str('discipline', 1, 120), ':wid' => $weaponId,
+                    ':act' => $activity, ':disc' => $req->str('discipline', 1, 120), ':wid' => $weaponId, ':cwid' => $clubId,
                     ':wl' => $label, ':cal' => $caliber, ':wk' => $kind, ':shots' => $shots, ':score' => $score,
                     ':range' => $s['range_name'], ':note' => $req->optStr('note', 500), ':sid' => $id,
                 ]);

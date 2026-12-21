@@ -22,7 +22,7 @@ final class GithubUpdate
 
     private static function repo(): string
     {
-        $r = Env::get('UPDATE_GITHUB_REPO', 'junostuff/GUNSESSION-LOG') ?? '';
+        $r = Env::get('UPDATE_GITHUB_REPO', 'junostuff/GUNSESSION') ?? '';
         if (!preg_match('#^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$#', $r)) {
             throw new PackageException('UPDATE_GITHUB_REPO ist ungültig');
         }
