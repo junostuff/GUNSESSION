@@ -498,15 +498,16 @@
         h("button", { onclick: () => checkout(mine.open) }, "Abmelden und Eintrag anlegen")));
     }
     if (staff) {
+      const liveRows = live.map((o) => h("tr", {},
+        h("td", {}, o.member + (o.member_no ? " (" + o.member_no + ")" : "")), h("td", {}, o.range_name),
+        h("td", {}, o.lane_label), h("td", {}, hhmm(o.started_at)),
+        h("td", { class: "actions" }, h("button", { class: "small secondary",
+          onclick: () => act(() => api("POST", BASE + "occupancy/" + o.id + "/checkout")) }, "Beenden"))));
+      const liveTable = h("div", { class: "scroll" }, h("table", {},
+        h("thead", {}, h("tr", {}, ["Mitglied", "Stand", "Bahn", "Seit", ""].map((x) => h("th", {}, x)))),
+        h("tbody", {}, liveRows)));
       parts.push(h("div", { class: "card" }, h("h2", {}, "Aktuell am Stand"),
-        live.length ? h("div", { class: "scroll" }, h("table", {},
-          h("thead", {}, h("tr", {}, ["Mitglied", "Stand", "Bahn", "Seit", ""].map((x) => h("th", {}, x)))),
-          h("tbody", {}, live.map((o) => h("tr", {},
-            h("td", {}, o.member + (o.member_no ? " (" + o.member_no + ")" : "")), h("td", {}, o.range_name),
-            h("td", {}, o.lane_label), h("td", {}, hhmm(o.started_at)),
-            h("td", { class: "actions" }, h("button", { class: "small secondary",
-              onclick: () => act(() => api("POST", BASE + "occupancy/" + o.id + "/checkout")) }, "Beenden"))))))))
-          : h("p", { class: "muted" }, "Niemand angemeldet."),
+        live.length ? liveTable : h("p", { class: "muted" }, "Niemand angemeldet."),
         h("button", { class: "secondary small", onclick: reload }, "Aktualisieren")));
     }
 
