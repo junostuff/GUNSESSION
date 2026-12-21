@@ -551,12 +551,23 @@
     }
     if (!ranges.length) parts.push(h("div", { class: "card" }, h("p", { class: "muted" }, "Es sind noch keine Stände angelegt.")));
     if (admin) {
-      const url = link && link.token ? location.origin + "/api/v1/" + BASE + "display/" + link.token + "/page" : null;
+      const base = location.origin + "/api/v1/" + BASE + "display/";
+      const on = !!(link && link.token);
+      const isPublic = on && link.public;
+      const secretUrl = on ? base + link.token + "/page" : null;
+      const openUrl = base + "public/page";
+      const togglePublic = () => {
+        if (!isPublic && !confirm("Die Anzeige ist dann für jeden mit der Adresse ohne Anmeldung sichtbar. Namen werden nicht angezeigt. Fortfahren?")) return;
+        act(() => api("PUT", BASE + "display-link", { public: !isPublic }));
+      };
       parts.push(h("div", { class: "card" }, h("h2", {}, "Anzeige im Gastraum"),
-        h("p", { class: "muted" }, "Zeigt je Bahn nur Frei, In Benutzung oder Gesperrt, keine Namen. Wer den Link kennt, kann die Anzeige sehen."),
-        url ? h("p", {}, h("a", { href: url, target: "_blank", rel: "noopener" }, url)) : h("p", { class: "muted" }, "Die Anzeige ist ausgeschaltet."),
-        h("button", { class: "small", onclick: () => act(() => api("POST", BASE + "display-link")) }, url ? "Neuen Link erzeugen" : "Anzeige einschalten"),
-        url ? h("button", { class: "small secondary", onclick: () => act(() => api("DELETE", BASE + "display-link")) }, "Ausschalten") : null));
+        h("p", { class: "muted" }, "Zeigt je Bahn nur Frei, In Benutzung oder Gesperrt, keine Namen."),
+        on ? null : h("p", { class: "muted" }, "Die Anzeige ist ausgeschaltet."),
+        on ? h("p", {}, "Geheimer Link: ", h("a", { href: secretUrl, target: "_blank", rel: "noopener" }, secretUrl)) : null,
+        isPublic ? h("p", {}, "Offene Adresse, ohne Anmeldung für alle erreichbar: ", h("a", { href: openUrl, target: "_blank", rel: "noopener" }, openUrl)) : null,
+        h("button", { class: "small", onclick: () => act(() => api("POST", BASE + "display-link")) }, on ? "Neuen geheimen Link erzeugen" : "Anzeige einschalten"),
+        on ? h("button", { class: "small secondary", onclick: togglePublic }, isPublic ? "Offene Adresse abschalten" : "Offen für alle schalten") : null,
+        on ? h("button", { class: "small secondary", onclick: () => act(() => api("DELETE", BASE + "display-link")) }, "Ausschalten") : null));
       parts.push(h("div", { class: "card" }, h("h2", {}, "Neuer Stand"), h("form", { onsubmit: (e) => {
         e.preventDefault();
         const f = new FormData(e.target);

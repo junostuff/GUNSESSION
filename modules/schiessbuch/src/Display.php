@@ -9,7 +9,7 @@ use Schiessbuch\Http;
 use Schiessbuch\Request;
 use Schiessbuch\ScopedRouter;
 
-/** Öffentliche, nur lesende Standanzeige für den Gastraum. Zeigt je Bahn nur frei, belegt oder gesperrt, keine Namen. */
+/** Nur lesende Standanzeige für den Gastraum. Zeigt je Bahn nur frei, belegt oder gesperrt, keine Namen. Erreichbar über einen geheimen Link oder, wenn freigegeben, offen unter /display/public/page. */
 final class Display
 {
     private const PAGE = <<<'HTML'
@@ -81,10 +81,21 @@ footer{display:flex;flex-wrap:wrap;gap:3vmin;font-size:2.6vmin;margin-top:2vmin;
 </html>
 HTML;
 
+    private static function flag(mixed $v): bool
+    {
+        return $v === true || $v === 't';
+    }
+
     private static function check(string $t): void
     {
-        $row = Db::pdo()->query('SELECT token FROM sb_display WHERE id = 1')->fetch();
-        if (!$row || !preg_match('/^[0-9a-f]{32}$/', $t) || !hash_equals((string)$row['token'], $t)) {
+        $row = Db::pdo()->query('SELECT token, public FROM sb_display WHERE id = 1')->fetch();
+        if (!$row) {
+            Http::error(404, 'not_found', 'Anzeige nicht gefunden');
+        }
+        if ($t === 'public' && self::flag($row['public'])) {
+            return;
+        }
+        if (!preg_match('/^[0-9a-f]{32}$/', $t) || !hash_equals((string)$row['token'], $t)) {
             Http::error(404, 'not_found', 'Anzeige nicht gefunden');
         }
     }
@@ -121,16 +132,31 @@ HTML;
         }, null);
 
         $r->add('GET', '/display-link', static function (Request $req): array {
-            $row = Db::pdo()->query('SELECT token FROM sb_display WHERE id = 1')->fetch();
-            return ['token' => $row ? $row['token'] : null];
+            $row = Db::pdo()->query('SELECT token, public FROM sb_display WHERE id = 1')->fetch();
+            return ['token' => $row ? $row['token'] : null, 'public' => $row ? self::flag($row['public']) : false];
         }, 'admin');
 
         $r->add('POST', '/display-link', static function (Request $req): array {
-            $token = bin2hex(random_bytes(16));
-            $st = Db::pdo()->prepare('INSERT INTO sb_display(id, token) VALUES (1, :t) ON CONFLICT (id) DO UPDATE SET token = EXCLUDED.token');
-            $st->execute([':t' => $token]);
+            $st = Db::pdo()->prepare('INSERT INTO sb_display(id, token) VALUES (1, :t) '
+                . 'ON CONFLICT (id) DO UPDATE SET token = EXCLUDED.token RETURNING token, public');
+            $st->execute([':t' => bin2hex(random_bytes(16))]);
+            $row = $st->fetch();
             Audit::log($req->user['id'], 'display_link_reset', 'sb_display', '1');
-            return ['token' => $token];
+            return ['token' => $row['token'], 'public' => self::flag($row['public'])];
+        }, 'admin');
+
+        $r->add('PUT', '/display-link', static function (Request $req): ?array {
+            $v = $req->json()['public'] ?? null;
+            if (!is_bool($v)) {
+                Http::error(422, 'validation_error', 'public muss true oder false sein');
+            }
+            $st = Db::pdo()->prepare('UPDATE sb_display SET public = CAST(:p AS boolean) WHERE id = 1 RETURNING id');
+            $st->execute([':p' => $v ? 'true' : 'false']);
+            if (!$st->fetch()) {
+                Http::error(404, 'not_found', 'Die Anzeige ist ausgeschaltet. Bitte zuerst einschalten.');
+            }
+            Audit::log($req->user['id'], $v ? 'display_public_on' : 'display_public_off', 'sb_display', '1');
+            return null;
         }, 'admin');
 
         $r->add('DELETE', '/display-link', static function (Request $req): ?array {
