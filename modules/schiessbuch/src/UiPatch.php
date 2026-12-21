@@ -7,6 +7,7 @@ namespace Schiessbuch\Mod\Book;
  * Liefert ui.js mit Ergänzungen, ohne die große Datei selbst zu ändern:
  * 1. Meine Waffen mit frei wählbarer Reihenfolge (ui-weapons.js ersetzt die Ansicht).
  * 2. Disziplin-Auswahl in üblich (passend zur Waffenart) und unüblich (andere Waffenart).
+ * 3. Auszüge je Mitglied und Behördenauskunft (ui-auszug.js).
  * Fehlt eine Stelle im Original, bleibt der jeweilige Teil unverändert.
  */
 final class UiPatch
@@ -22,6 +23,15 @@ final class UiPatch
         $extra = is_file($dir . '/ui-weapons.js') ? (string)file_get_contents($dir . '/ui-weapons.js') : '';
         if ($extra !== '' && str_contains($js, $reg)) {
             $js = str_replace($reg, $extra . "\n  " . str_replace('view: viewWeapons }', 'view: viewWeaponsOrdered }', $reg), $js);
+        }
+
+        $marker = str_replace('view: viewWeapons }', 'view: viewWeaponsOrdered }', $reg);
+        if (!str_contains($js, $marker)) {
+            $marker = $reg;
+        }
+        $auszug = is_file($dir . '/ui-auszug.js') ? (string)file_get_contents($dir . '/ui-auszug.js') : '';
+        if ($auszug !== '' && str_contains($js, $marker)) {
+            $js = str_replace($marker, $marker . "\n  " . $auszug, $js);
         }
 
         $a1 = 'const list = await loadDisc(assocSel.value, ctx.weapon().kind || "kurz");';
