@@ -19,4 +19,5 @@ ALTER ROLE :"app" CREATEROLE;
 GRANT USAGE ON SCHEMA control TO :"app";
 GRANT SELECT, INSERT, DELETE ON control.tenants TO :"app";
 GRANT UPDATE (status, synced_stamp) ON control.tenants TO :"app";
-GRANT USAGE ON SEQUENCE control.tenants_id_seq TO :"app";
+-- SELECT auf die Sequenz braucht pg_dump (Backup vor Updates und beim Löschen eines Vereins).
+GRANT USAGE, SELECT ON SEQUENCE control.tenants_id_seq TO :"app";
