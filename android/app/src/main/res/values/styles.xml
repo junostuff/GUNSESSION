@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AppTheme" parent="android:Theme.Material">
+        <item name="android:colorPrimary">@color/gs_card</item>
+        <item name="android:colorPrimaryDark">@color/gs_bg</item>
+        <item name="android:colorAccent">@color/gs_accent</item>
+        <item name="android:windowBackground">@color/gs_bg</item>
+        <item name="android:navigationBarColor">@color/gs_bg</item>
+    </style>
+</resources>

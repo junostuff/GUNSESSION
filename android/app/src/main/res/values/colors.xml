@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="gs_bg">#05080F</color>
+    <color name="gs_card">#0E141E</color>
+    <color name="gs_accent">#FD8702</color>
+    <color name="ic_gunsession_background">#05080F</color>
+</resources>
