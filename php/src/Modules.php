@@ -8,6 +8,24 @@ use Throwable;
 
 final class Modules
 {
+    /**
+     * Ordner der Module relativ zu APP_BASE. Im Mehrmandanten-Betrieb hat jeder Verein seinen eigenen Ordner,
+     * der Betreiber-Mandant und der Einzelbetrieb nutzen shared/modules.
+     */
+    public static function relRoot(): string
+    {
+        $t = Tenancy::current();
+        if ($t !== null && !$t['is_platform']) {
+            return 'shared/tenants/' . $t['slug'] . '/modules';
+        }
+        return 'shared/modules';
+    }
+
+    public static function root(): string
+    {
+        return Env::base() . '/' . self::relRoot();
+    }
+
     /** @return list<array{key:string,version:string,enabled:bool,depends:list<string>}> */
     public static function all(): array
     {
@@ -20,13 +38,13 @@ final class Modules
         ], $rows);
     }
 
-    /** Pfade der aktiven Module, damit der Modul-Loader der App sie einbinden kann (shared/modules/{key}/current). */
+    /** Pfade der aktiven Module, damit der Modul-Loader der App sie einbinden kann ({root}/{key}/current). */
     public static function enabledPaths(): array
     {
         $out = [];
         foreach (self::all() as $m) {
             if ($m['enabled']) {
-                $out[$m['key']] = Env::base() . '/shared/modules/' . $m['key'] . '/current';
+                $out[$m['key']] = self::root() . '/' . $m['key'] . '/current';
             }
         }
         return $out;
@@ -65,7 +83,7 @@ final class Modules
             if (isset($installed[$key]) && version_compare($ver, $installed[$key]['version'], '<=')) {
                 throw new RuntimeException('Version ' . $ver . ' ist nicht neuer als die installierte ' . $installed[$key]['version']);
             }
-            $modDir = $u->dir('shared/modules/' . $key);
+            $modDir = $u->dir(self::relRoot() . '/' . $key);
             $dest = $modDir . '/' . $ver;
             if (file_exists($dest)) {
                 throw new RuntimeException('Version ' . $ver . ' ist bereits entpackt');
@@ -73,13 +91,16 @@ final class Modules
             $u->step($job, 'applying', 'Modul wird entpackt');
             Packages::extract($u->dir('shared/updates') . '/' . $id . '.zip', $dest, $m['files'], ['manifest.json']);
             if (is_dir($dest . '/migrations')) {
-                $u->step($job, 'backup', 'Datenbank-Backup wird erstellt');
-                $job['backup'] = $u->backup($key . '-' . $ver);
+                $multi = Tenancy::enabled();
+                $u->step($job, 'backup', $multi ? 'Sicherung des Vereinsschemas wird erstellt' : 'Datenbank-Backup wird erstellt');
+                $job['backup'] = $multi ? Tenancy::backupCurrent($key . '-' . $ver) : $u->backup($key . '-' . $ver);
                 $u->step($job, 'migrating', 'Datenbank wird migriert');
                 try {
                     Migrations::runModule($key, $dest . '/migrations');
                 } catch (Throwable $e) {
-                    $u->restore($job['backup']);
+                    if (!$multi) {
+                        $u->restore($job['backup']);
+                    }
                     throw $e;
                 }
             }
@@ -151,6 +172,6 @@ final class Modules
             }
         }
         Db::pdo()->prepare('DELETE FROM system_modules WHERE key = :k')->execute([':k' => $key]);
-        Packages::rrmdir(Env::base() . '/shared/modules/' . $key);
+        Packages::rrmdir(self::root() . '/' . $key);
     }
 }

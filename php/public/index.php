@@ -56,6 +56,7 @@ if (Tenancy::enabled()) {
     if (!Tenancy::isPlatform() && Tenancy::platformOnly($method, $path)) {
         Http::error(403, 'platform_only', 'Nur im Betreiber-Bereich verfügbar');
     }
+    Channel::applyTenant();
 }
 
 if ($method === 'GET' && $path === '/health') {
@@ -85,7 +86,7 @@ Theme::register($router);
 $router->add('GET', '/modules/ui', static function (Request $req): array {
     $out = [];
     foreach (Modules::all() as $m) {
-        $dir = Env::base() . '/shared/modules/' . $m['key'] . '/current';
+        $dir = Modules::root() . '/' . $m['key'] . '/current';
         if ($m['enabled'] && is_file($dir . '/ui.js')) {
             $out[] = ['key' => $m['key'], 'script' => '/api/v1/' . $m['key'] . '/ui.js?v=' . rawurlencode($m['version'])];
         }
@@ -93,7 +94,7 @@ $router->add('GET', '/modules/ui', static function (Request $req): array {
     return $out;
 }, 'user');
 
-// Module: shared/modules/<key>/current/module.php liefert eine Funktion function (ScopedRouter $r): void.
+// Module: <Modulordner>/<key>/current/module.php liefert eine Funktion function (ScopedRouter $r): void.
 // Ein defektes Modul wird protokolliert und übersprungen, der Kern bleibt erreichbar.
 foreach (Modules::enabledPaths() as $key => $dir) {
     $file = $dir . '/module.php';

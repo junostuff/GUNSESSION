@@ -15,8 +15,9 @@ final class TenantException extends RuntimeException
 /**
  * Mandantenfähigkeit (TENANCY=multi): je Verein ein Schema t_<kürzel> mit eigener Datenbankrolle.
  * Das Schema control.tenants ordnet Hostnamen den Mandanten zu. Ein Mandant ist der Betreiber-Mandant (is_platform):
- * nur dort sind Kern-/Modul-Updates, die Vereinsverwaltung und die Betreiber-Übersicht erreichbar.
- * Migrationen laufen je Mandant beim ersten Zugriff nach einem Update (synced_stamp).
+ * nur dort sind Kern-Updates, Paket-Upload, die Vereinsverwaltung und die Betreiber-Übersicht erreichbar.
+ * Module installiert jeder Verein selbst (eigener Modulordner, siehe Modules::relRoot).
+ * Kern-Migrationen laufen je Mandant beim ersten Zugriff nach einem Update (synced_stamp).
  */
 final class Tenancy
 {
@@ -48,13 +49,22 @@ final class Tenancy
         return rtrim($h, '.');
     }
 
-    /** Routen, die nur der Betreiber-Mandant nutzen darf. */
+    /**
+     * Routen, die nur der Betreiber-Mandant nutzen darf: Kern-Update, Paket-Upload (ZIP), Rollback und /platform.
+     * Frei für jeden Verein: Module aus dem Repository installieren, ein- und ausschalten, Update-Kanal und Status eines Updates.
+     */
     public static function platformOnly(string $method, string $path): bool
     {
-        if (preg_match('#^/(system/(updates|repo)|platform)(/|$)#', $path)) {
+        if (preg_match('#^/platform(/|$)#', $path) || $path === '/system/repo/core') {
             return true;
         }
-        return preg_match('#^/system/modules#', $path) === 1 && in_array($method, ['POST', 'DELETE'], true);
+        if ($path === '/system/modules' && $method === 'POST') {
+            return true;
+        }
+        if (preg_match('#^/system/updates#', $path)) {
+            return !($method === 'GET' && preg_match('#^/system/updates/[0-9a-f-]{36}$#', $path) === 1);
+        }
+        return false;
     }
 
     private static function map(array $r): array
@@ -125,10 +135,9 @@ final class Tenancy
 
     public static function activate(array $t): void
     {
-        $mods = self::platformModules();
-        $stamp = self::stamp($mods);
+        $stamp = self::stamp();
         if ($t['stamp'] !== $stamp) {
-            self::sync($t, $mods, $stamp);
+            self::sync($t, $stamp);
         }
         Db::useTenant($t['schema'], $t['role']);
         self::$current = $t;
@@ -148,29 +157,14 @@ final class Tenancy
         }
     }
 
-    /** Modulstand des Betreiber-Mandanten: Vorlage für alle Mandanten. */
-    private static function platformModules(): array
-    {
-        $pdo = self::control();
-        $p = $pdo->query('SELECT schema_name FROM control.tenants WHERE is_platform LIMIT 1')->fetchColumn();
-        if (!is_string($p) || !preg_match(self::IDENT, $p)) {
-            return [];
-        }
-        try {
-            return $pdo->query('SELECT key, version, depends::text AS depends FROM "' . $p . '".system_modules ORDER BY key')->fetchAll();
-        } catch (Throwable) {
-            return [];
-        }
-    }
-
-    private static function stamp(array $mods): string
+    private static function stamp(): string
     {
         $n = count(glob(Env::base() . '/current/migrations/*/*.sql') ?: []);
-        return substr(sha1((new Updater())->currentVersion() . '|' . $n . '|' . json_encode($mods)), 0, 32);
+        return substr(sha1((new Updater())->currentVersion() . '|' . $n), 0, 32);
     }
 
-    /** Legt Tabellen an bzw. migriert und gleicht die Modulliste mit dem Betreiber-Mandanten ab. */
-    private static function sync(array $t, array $mods, string $stamp): void
+    /** Legt die Kern-Tabellen an bzw. migriert sie für einen Mandanten. Module pflegt jeder Verein selbst. */
+    private static function sync(array $t, string $stamp): void
     {
         $pdo = self::control();
         $lock = 7100 + (int)$t['id'];
@@ -182,22 +176,7 @@ final class Tenancy
                 return;
             }
             Db::useTenant($t['schema'], $t['role']);
-            $base = Env::base();
-            Migrations::run($base . '/current/migrations');
-            foreach ($mods as $m) {
-                $key = (string)$m['key'];
-                if (!preg_match('/^[a-z][a-z0-9_]{1,30}$/', $key)) {
-                    continue;
-                }
-                $dir = $base . '/shared/modules/' . $key . '/current/migrations';
-                if (is_dir($dir)) {
-                    Migrations::runModule($key, $dir);
-                }
-                Db::pdo()->prepare('INSERT INTO system_modules(key, version, enabled, depends) '
-                    . 'VALUES (:k, :v, true, CAST(:d AS jsonb)) '
-                    . 'ON CONFLICT (key) DO UPDATE SET version = EXCLUDED.version, depends = EXCLUDED.depends')
-                    ->execute([':k' => $key, ':v' => (string)$m['version'], ':d' => (string)$m['depends']]);
-            }
+            Migrations::run(Env::base() . '/current/migrations');
             Db::useTenant(null);
             Db::pdo()->prepare('UPDATE control.tenants SET synced_stamp = :s WHERE id = :i')
                 ->execute([':s' => $stamp, ':i' => $t['id']]);
@@ -300,14 +279,14 @@ final class Tenancy
     }
 
     /** Sichert das Schema eines Vereins als Datei in shared/backups (wird nicht automatisch gelöscht). */
-    private static function dump(string $schema, string $slug): string
+    private static function dump(string $schema, string $label): string
     {
         $c = Db::conn();
         $dir = Env::base() . '/shared/backups';
         if (!is_dir($dir) && !mkdir($dir, 0750, true) && !is_dir($dir)) {
             throw new TenantException('Sicherungsordner nicht anlegbar', 500);
         }
-        $f = $dir . '/club-' . $slug . '-' . date('YmdHis') . '.dump';
+        $f = $dir . '/club-' . preg_replace('/[^A-Za-z0-9._-]/', '_', $label) . '-' . date('YmdHis') . '.dump';
         $p = proc_open(['/usr/bin/pg_dump', '-Fc', '-n', $schema, '-h', $c['host'], '-p', (string)$c['port'], '-U', $c['user'], '-f', $f, $c['name']],
             [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, ['PGPASSWORD' => $c['pass'], 'PATH' => '/usr/bin:/bin', 'LANG' => 'C']);
         if (!is_resource($p)) {
@@ -319,10 +298,20 @@ final class Tenancy
         fclose($pipes[2]);
         if (proc_close($p) !== 0) {
             @unlink($f);
-            throw new TenantException('Die Sicherung ist fehlgeschlagen, es wurde nichts gelöscht: ' . trim((string)$err), 500);
+            throw new TenantException('Die Sicherung ist fehlgeschlagen: ' . trim((string)$err), 500);
         }
         chmod($f, 0600);
         return $f;
+    }
+
+    /** Sichert das Schema des Mandanten der laufenden Anfrage (vor Modul-Migrationen). */
+    public static function backupCurrent(string $label): string
+    {
+        $t = self::$current;
+        if ($t === null || !preg_match(self::IDENT, $t['schema'])) {
+            throw new TenantException('Kein Mandant aktiv', 500);
+        }
+        return self::dump($t['schema'], $t['slug'] . '-' . $label);
     }
 
     /** Löscht einen Verein endgültig. Vorher wird das Schema gesichert. */
@@ -365,6 +354,7 @@ final class Tenancy
         } finally {
             self::restore($prev);
         }
+        Packages::rrmdir(Env::base() . '/shared/tenants/' . $slug);
         return ['deleted' => $slug, 'backup' => basename($file), 'role_dropped' => $roleDropped];
     }
 
@@ -399,7 +389,7 @@ final class Tenancy
                 'created_at' => gmdate('c', (int)strtotime((string)$r['created_at'])),
             ], $rows),
             'license' => License::status(),
-            'channel' => Channel::current(),
+            'channel' => Env::get('UPDATE_CHANNEL', 'approved'),
         ];
     }
 

@@ -45,6 +45,12 @@ final class Env
         }
     }
 
+    /** Überschreibt einen Wert nur für diese Anfrage (z. B. Update-Kanal eines Vereins), ohne die .env zu ändern. */
+    public static function override(string $key, string $value): void
+    {
+        self::$v[$key] = $value;
+    }
+
     /** Schreibt einen Schlüssel dauerhaft in die .env (atomar) und im Speicher. */
     public static function set(string $key, string $value): void
     {

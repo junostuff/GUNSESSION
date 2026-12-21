@@ -9,14 +9,18 @@ use RecursiveIteratorIterator;
 use RuntimeException;
 use ZipArchive;
 
-/** Update und Modulauswahl direkt aus dem GitHub-Repository. Es gibt keine Signaturprüfung: Vertraut wird TLS und dem Repo. */
+/**
+ * Update und Modulauswahl direkt aus dem GitHub-Repository. Es gibt keine Signaturprüfung: Vertraut wird TLS und dem Repo.
+ * Im Mehrmandanten-Betrieb installiert jeder Verein seine Module selbst; der Update-Stand wird je Verein geführt,
+ * das Kern-Update bleibt dem Betreiber-Mandanten vorbehalten.
+ */
 final class GithubUpdate
 {
     private const MAX_TGZ = 52428800;
 
     private static function repo(): string
     {
-        $r = Env::get('UPDATE_GITHUB_REPO', 'junostuff/veriens_schiessbuch') ?? '';
+        $r = Env::get('UPDATE_GITHUB_REPO', 'junostuff/GUNSESSION-LOG') ?? '';
         if (!preg_match('#^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$#', $r)) {
             throw new PackageException('UPDATE_GITHUB_REPO ist ungültig');
         }
@@ -34,7 +38,9 @@ final class GithubUpdate
 
     private static function stateFile(): string
     {
-        return Env::base() . '/shared/update-state.json';
+        $t = Tenancy::current();
+        $suffix = ($t !== null && !$t['is_platform']) ? '-' . $t['slug'] : '';
+        return Env::base() . '/shared/update-state' . $suffix . '.json';
     }
 
     private static function state(): array
@@ -269,6 +275,9 @@ final class GithubUpdate
                 Packages::rrmdir($src);
             }
             unset($p['core']['hash']);
+            if (Tenancy::enabled() && !Tenancy::isPlatform()) {
+                $p['core']['target'] = null;
+            }
             return [
                 'repo' => self::repo(),
                 'branch' => self::branch(),
