@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 use Schiessbuch\AccountRoutes;
+use Schiessbuch\Channel;
 use Schiessbuch\CoreRoutes;
 use Schiessbuch\Env;
 use Schiessbuch\GithubUpdate;
@@ -12,10 +13,11 @@ use Schiessbuch\Router;
 use Schiessbuch\ScopedRouter;
 use Schiessbuch\Setup;
 use Schiessbuch\SystemRoutes;
+use Schiessbuch\Tenancy;
 use Schiessbuch\Updater;
 
 $src = __DIR__ . '/../src/';
-foreach (['Support', 'Router', 'Auth', 'Packages', 'Updater', 'Modules', 'Routes', 'Account', 'GithubUpdate', 'Setup'] as $f) {
+foreach (['Support', 'Router', 'Auth', 'Packages', 'Updater', 'Modules', 'Routes', 'Account', 'GithubUpdate', 'Setup', 'Channel', 'License', 'Tenancy'] as $f) {
     require_once $src . $f . '.php';
 }
 
@@ -25,6 +27,7 @@ set_exception_handler(static function (Throwable $e): void {
 });
 
 Env::load();
+Channel::applyDefaults();
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $rawPath = rtrim((string)parse_url((string)($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH), '/');
 
@@ -35,6 +38,23 @@ if ($method === 'GET' && $rawPath === '/setup') {
 $path = rtrim((string)preg_replace('#^/api/v1#', '', $rawPath), '/');
 if ($path === '') {
     $path = '/';
+}
+
+if (Tenancy::enabled()) {
+    // Funktionsprüfung ohne Mandant (Updater, Installer): Modulliste aus dem Dateisystem.
+    if ($method === 'GET' && $path === '/health') {
+        $mods = [];
+        foreach (glob(Env::base() . '/shared/modules/*/current', GLOB_ONLYDIR) ?: [] as $d) {
+            $mods[] = basename(dirname($d));
+        }
+        Http::json(200, ['status' => 'ok', 'version' => (new Updater())->currentVersion(), 'modules' => $mods, 'tenancy' => 'multi']);
+    }
+    if (Tenancy::boot((string)($_SERVER['HTTP_HOST'] ?? '')) === null) {
+        Http::error(404, 'unknown_tenant', 'Unbekannter Verein');
+    }
+    if (!Tenancy::isPlatform() && Tenancy::platformOnly($method, $path)) {
+        Http::error(403, 'platform_only', 'Nur im Betreiber-Bereich verfügbar');
+    }
 }
 
 if ($method === 'GET' && $path === '/health') {
@@ -55,7 +75,9 @@ AccountRoutes::register($router);
 CoreRoutes::register($router);
 SystemRoutes::register($router);
 GithubUpdate::register($router);
+Channel::register($router);
 Setup::register($router);
+Tenancy::register($router);
 
 // Oberflächen-Skripte der aktiven Module (ui.js im Modulordner), von der Weboberfläche nach der Anmeldung geladen.
 $router->add('GET', '/modules/ui', static function (Request $req): array {
