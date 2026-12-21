@@ -45,3 +45,20 @@ td.actions{display:flex;gap:.3rem;flex-wrap:wrap}
 .colorrow input[type=color]{width:64px;height:36px;padding:0;cursor:pointer}
 .btnrow{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:1rem}
 .btnrow button{width:auto}
+.navtoggle{display:none}
+@media (max-width:760px){
+  header.top{gap:.6rem;padding:.5rem .8rem}
+  header.top::before{width:36px;height:36px}
+  header.top h1{font-size:1rem}
+  .navtoggle{display:flex;align-items:center;justify-content:space-between;width:100%;padding:.75rem 1rem;border:0;border-radius:0;background:var(--card);color:var(--text);border-bottom:1px solid var(--line);font-weight:600;text-align:left}
+  .navtoggle::after{content:'\25BE';color:var(--accent);font-size:1.1rem}
+  .navtoggle[aria-expanded=true]::after{content:'\25B4'}
+  nav.main{display:none;flex-direction:column;flex-wrap:nowrap;gap:0;padding:0}
+  nav.main.open{display:flex;position:absolute;left:0;right:0;z-index:30;box-shadow:0 12px 24px rgba(0,0,0,.6);border-bottom:2px solid var(--accent)}
+  nav.main a{padding:.85rem 1rem;border-radius:0;border-bottom:1px solid var(--line)}
+  nav.main a.active{border-left:4px solid var(--accent-text)}
+  main{margin:1rem auto;padding:0 .6rem}
+  .card{padding:1rem;overflow-x:auto}
+  table{font-size:.85rem}
+  .btnrow button{flex:1}
+}
