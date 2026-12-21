@@ -50,7 +50,7 @@ jobs:
           else
             echo "::warning::Kein KEYSTORE_BASE64-Secret gesetzt. Es wird ein temporärer Schlüssel erzeugt; Updates über eine frühere Installation sind dann nicht möglich."
             keytool -genkeypair -keystore release.jks -alias schiessbuch -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass schiessbuch -keypass schiessbuch -dname "CN=GUNSESSION LOG"
+              -storepass schiessbuch -keypass schiessbuch -dname "CN=GUNSESSION"
           fi
 
       - name: APK bauen
@@ -63,11 +63,11 @@ jobs:
       - name: APK umbenennen
         working-directory: android/app/build/outputs/apk/release
         run: |
-          for f in *.apk; do mv "$f" "gunsession-log-${GITHUB_RUN_NUMBER}.apk"; done
+          for f in *.apk; do mv "$f" "gunsession-${GITHUB_RUN_NUMBER}.apk"; done
           ls -l
 
       - uses: actions/upload-artifact@v4
         with:
-          name: gunsession-log-apk
+          name: gunsession-apk
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
