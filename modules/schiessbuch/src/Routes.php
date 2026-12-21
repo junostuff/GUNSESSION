@@ -22,10 +22,7 @@ final class Routes
         $r->add('GET', '/ui.js', static function (Request $req): never {
             header('Content-Type: application/javascript; charset=utf-8');
             header('Cache-Control: no-cache');
-            $js = (string)file_get_contents(dirname(__DIR__) . '/ui.js');
-            // Meine Waffen zeigt nur eigene Waffen: Vereinswaffen gibt es nur in den Auswahlfeldern von Eintrag und Check-in.
-            $js = (string)preg_replace('/(async function viewWeapons\(c\) \{\s*const weapons = await api\("GET", BASE \+ "weapons)"/', '${1}?own=1"', $js, 1);
-            echo $js;
+            echo UiPatch::build(dirname(__DIR__));
             exit;
         }, null);
 
@@ -125,7 +122,7 @@ final class Routes
     private static function weaponRoutes(ScopedRouter $r): void
     {
         $r->add('GET', '/weapons', static function (Request $req): array {
-            $st = Db::pdo()->prepare('SELECT ' . Routes::WEAPON_COLS . ' FROM sb_weapons WHERE user_id = CAST(:u AS uuid) ORDER BY label');
+            $st = Db::pdo()->prepare('SELECT ' . Routes::WEAPON_COLS . ' FROM sb_weapons WHERE user_id = CAST(:u AS uuid) ORDER BY sort_order, label');
             $st->execute([':u' => $req->user['id']]);
             $rows = $st->fetchAll();
             if (($req->query['own'] ?? '') !== '1' && self::hasClubWeapons()) {
@@ -138,10 +135,31 @@ final class Routes
 
         $r->add('POST', '/weapons', static function (Request $req): never {
             $data = self::weaponData($req);
-            $st = Db::pdo()->prepare('INSERT INTO sb_weapons(user_id, label, manufacturer, model, caliber, kind, wbk_no) '
-                . 'VALUES (CAST(:u AS uuid), :label, :man, :model, :cal, :kind, :wbk) RETURNING ' . Routes::WEAPON_COLS);
-            $st->execute([':u' => $req->user['id']] + $data);
+            $st = Db::pdo()->prepare('INSERT INTO sb_weapons(user_id, label, manufacturer, model, caliber, kind, wbk_no, sort_order) '
+                . 'VALUES (CAST(:u AS uuid), :label, :man, :model, :cal, :kind, :wbk, '
+                . '(SELECT COALESCE(max(sort_order), 0) + 1 FROM sb_weapons WHERE user_id = CAST(:u2 AS uuid))) RETURNING ' . Routes::WEAPON_COLS);
+            $st->execute([':u' => $req->user['id'], ':u2' => $req->user['id']] + $data);
             Http::json(201, $st->fetch());
+        });
+
+        // Vor PUT /weapons/{id} registrieren, sonst würde {id} das Wort order verschlucken.
+        $r->add('PUT', '/weapons/order', static function (Request $req): ?array {
+            $ids = $req->json()['ids'] ?? null;
+            if (!is_array($ids) || count($ids) > 500) {
+                Http::error(422, 'validation_error', 'ids muss eine Liste von Waffen-IDs sein');
+            }
+            $clean = [];
+            foreach ($ids as $i) {
+                $clean[] = self::id(is_string($i) ? $i : '');
+            }
+            $pdo = Db::pdo();
+            $st = $pdo->prepare('UPDATE sb_weapons SET sort_order = :o WHERE id = CAST(:i AS uuid) AND user_id = CAST(:u AS uuid)');
+            $pdo->beginTransaction();
+            foreach ($clean as $n => $id) {
+                $st->execute([':o' => $n + 1, ':i' => $id, ':u' => $req->user['id']]);
+            }
+            $pdo->commit();
+            return null;
         });
 
         $r->add('PUT', '/weapons/{id}', static function (Request $req, array $p): array {
